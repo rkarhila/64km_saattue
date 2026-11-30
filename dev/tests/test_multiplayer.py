@@ -128,6 +128,58 @@ def test_one_assign_click_keeps_every_card():
         assert card not in player.action_cards
 
 
+def test_assign_still_lists_all_units_after_tucked_markers():
+    """Round 2+ units keep tucked cards; assign UI must still offer every unit."""
+    from sixtyfivekmconvoy.core.engine import ChoiceRequest
+    from sixtyfivekmconvoy.core.i18n import unit_type_label
+
+    mgr = SessionManager(max_games=2)
+    table = mgr.create_table(num_players=3, name="Ada", seed=4, pause_after_actions=False)
+    session, _human = mgr.start_table(table.table_id)
+    session.apply_human_choice("player_0", [0, 1, 2])
+    snap = session.snapshot("player_0")
+    cards = list(snap["pending"]["options"][: len(snap["pending"]["assign_units"])])
+    session.apply_human_choice("player_0", cards)
+
+    player = session.engine.players[0]
+    units = [u for u in session.engine.convoy.units if u.player is player]
+    for u in units:
+        before = list(u.actioncard)
+        u.clear_round_flags()
+        assert u.actioncard == []
+        assert u.actiontaken == []
+        assert u.old_actioncard == [c for c in before if c is not None]
+
+    first = units[0]
+    for cid in (101, 102, 103):
+        player.action_cards.append(cid)
+    session.engine._pending = ChoiceRequest(
+        player_id="player_0",
+        choicetype=ChoiceType.CHOOSE_CARD,
+        options=list(player.action_cards),
+        num_choices=1,
+        description="assign",
+        payload={
+            "reason": "assign",
+            "assign_unit": {
+                "index": first.index(),
+                "unit_type": first.type_to_str[first.unittype],
+                "unit_type_label": unit_type_label(first.unittype),
+                "zone": first.zone(),
+                "place": first.index(),
+            },
+        },
+    )
+    waiting = session._waiting_assign_units("player_0")
+    assert len(waiting) == 3
+    assert [u.index() for u in waiting] == [u.index() for u in units]
+    assign_units = session._assign_units_for_pending(
+        session.engine.pending_choice(), "player_0"
+    )
+    assert len(assign_units) == 3
+    assert assign_units[0]["index"] == first.index()
+
+
 def test_humans_place_units_at_the_same_time():
     _mgr, session = _two_humans()
     assert session.engine.setup_complete is False

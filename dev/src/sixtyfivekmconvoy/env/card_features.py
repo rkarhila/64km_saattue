@@ -152,7 +152,13 @@ def _fill_mauling(out: np.ndarray, effect: dict[str, Any]) -> None:
     if attack == "R":
         out[F_FROM_RESISTANCE] = 1.0
     else:
-        out[F_HIT] = _num(effect.get("hit_category")) / 10.0
+        printed = effect.get("big_damage")
+        if printed is None:
+            printed = effect.get("hit_category")
+        if isinstance(printed, str) and str(printed).strip().upper() == "T":
+            out[F_HIT] = 0.0
+        else:
+            out[F_HIT] = _num(printed) / 10.0
     out[F_DISCARD] = _num(effect.get("discard")) / 4.0
     out[F_FAIL_HIT] = _num(effect.get("fail_hit_category")) / 10.0
     atk = _ATTACK.get(attack)

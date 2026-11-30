@@ -261,10 +261,7 @@ def why_action_impossible(
         if len(engine.pillage_queue) < 2:
             reasons.append("pillage queue needs ≥2 cards")
     elif name == ActionName.REST:
-        if modifier == 2:
-            if not unit.can_rest_with_cards():
-                reasons.append("cannot rest with cards")
-        elif not unit.can_rest():
+        if not unit.can_rest():
             reasons.append("cannot rest")
     elif name == ActionName.SERVICE:
         prev_u, next_u = unit.get_neighbours()
@@ -455,6 +452,8 @@ def _unit_resolved_wait(unit: Unit, action_index: int) -> bool:
     """True if this unit already resolved Wait at ``action_index``."""
     if action_index >= len(unit.actioncard):
         return False
+    if unit.actioncard[action_index] is None:
+        return False
     if action_index >= len(unit.action_resolution):
         return False
     res = unit.action_resolution[action_index]
@@ -489,6 +488,7 @@ def order_wait_targets(engine: GameEngine, ordering_unit: Unit) -> list[Unit]:
     if (
         following is not None
         and action_index < len(following.actioncard)
+        and following.actioncard[action_index] is not None
         and _card_has_wait_face(following, following.actioncard[action_index])
     ):
         targets.append(following)
@@ -499,8 +499,10 @@ def _reveal_unit_action_card(engine: GameEngine, unit: Unit, action_index: int) 
     """Face-up a unit's stack card for everyone (Order peek on following neighbour)."""
     if action_index < 0 or action_index >= len(unit.actioncard):
         return
-    unit.revealed_card_indices.add(action_index)
     card_id = unit.actioncard[action_index]
+    if card_id is None:
+        return
+    unit.revealed_card_indices.add(action_index)
     faces = _card_faces(unit, card_id)
     names = "/".join(
         str(f.get("name") or f.get("action_name") or "?") for f in faces
@@ -605,35 +607,38 @@ def resolve_order(
             f"but no legal face (card returned)"
         )
 
-    action_choices = []
-    labels = list(range(len(possible)))
-    for opt_i, (face_i, face) in enumerate(possible):
-        action_choices.append(
-            {
-                "option": opt_i,
-                "face_index": face_i,
-                "kind": "card",
-                "face": format_face(face),
-            }
+    if len(possible) == 1:
+        face_i, face = possible[0]
+    else:
+        action_choices = []
+        labels = list(range(len(possible)))
+        for opt_i, (face_i, face) in enumerate(possible):
+            action_choices.append(
+                {
+                    "option": opt_i,
+                    "face_index": face_i,
+                    "kind": "card",
+                    "face": format_face(face),
+                }
+            )
+        d = (
+            f"Order {unit_log_label(waiter)}: choose face of card {card_id}: "
+            + " ".join(f'{i}:"{possible[i][1].get("name")}"' for i in labels)
         )
-    d = (
-        f"Order {unit_log_label(waiter)}: choose face of card {card_id}: "
-        + " ".join(f'{i}:"{possible[i][1].get("name")}"' for i in labels)
-    )
-    pick = yield ChoiceRequest(
-        player_id=orderer.agent_id(),
-        choicetype=ChoiceType.CHOOSE_ACTION,
-        options=labels,
-        num_choices=1,
-        description=d,
-        payload={
-            "reason": "order_choose_face",
-            "unit_index": waiter.index(),
-            "card_id": card_id,
-            "actions": action_choices,
-        },
-    )
-    face_i, face = possible[pick[0]]
+        pick = yield ChoiceRequest(
+            player_id=orderer.agent_id(),
+            choicetype=ChoiceType.CHOOSE_ACTION,
+            options=labels,
+            num_choices=1,
+            description=d,
+            payload={
+                "reason": "order_choose_face",
+                "unit_index": waiter.index(),
+                "card_id": card_id,
+                "actions": action_choices,
+            },
+        )
+        face_i, face = possible[pick[0]]
 
     nested = yield from resolve_action(
         engine,
@@ -643,10 +648,15 @@ def resolve_order(
         cost_player=orderer,
     )
 
-    # Return the assigned card to the ordering player.
-    if card_id not in orderer.action_cards:
-        orderer.action_cards.append(card_id)
-        orderer.action_cards.sort()
+    # Tiring / flipped markers stay on the waiter; otherwise return to the orderer.
+    # Non-marker faces discard only for normal play — Order leaves the card free.
+    on_waiter = card_id in [c for c in waiter.actioncard if c is not None]
+    if not on_waiter and card_id not in orderer.action_cards:
+        deck = orderer.action_deck
+        in_discard = deck is not None and card_id in deck.discard
+        if not in_discard:
+            orderer.action_cards.append(card_id)
+            orderer.action_cards.sort()
 
     return tf("log.order_ok", label=unit_log_label(waiter), nested=nested)
 
@@ -705,32 +715,179 @@ def resolve_action(
         _trace_payment(engine, payer, action, name, list(paid))
 
     if name == ActionName.ATTACK:
-        damage = modifier
-        officer = _has_officer(unit, "extra_damage_in_zone_A") or _has_officer(
-            unit, "enhanced_attack"
-        )
-        # Match CSV passives loosely: suicidal / extra damage officers
-        for o in unit.officers:
-            if o.discard_effect in ("suicidal_attack", "enhanced_attack") or (
-                o.passive_effect and "extra_damage" in (o.passive_effect or "")
-            ):
-                # optional boost only via discard effect handled separately
-                pass
-        status, msg = engine.resistance.take_damage(
-            UNIT_TYPE_LETTER[unit.unittype], f"={damage}", player=player
-        )
-        effects.append(msg)
-        hit_pay = _cash_for_resistance_hit(player, status)
-        from .config import ATTACK_CASH
-        if ATTACK_CASH > 0:
-            player.get_cash(ATTACK_CASH, source="attack")
-            rewards.append(reward("log.for_attack", cash=raha(ATTACK_CASH)))
-        destroy_pay = getattr(engine.resistance, "last_destroy_reward", None)
-        if destroy_pay:
-            rewards.append(destroy_pay)
-            engine.resistance.last_destroy_reward = None
-        if hit_pay:
-            rewards.append(hit_pay)
+        from .models import UnitType
+
+        if engine.uses_damage_deck():
+            # P: 3→2 dmg + 1$; I: 2→1+1$; L: 1 dmg only. Click deck, then assign.
+            draw_n, money_n, damage_n = engine.attack_draw_plan(unit)
+            if unit.unittype == UnitType.PANZER:
+                rule_key = "ui.attack.rule_panzer"
+            elif unit.unittype == UnitType.LOGISTICS:
+                rule_key = "ui.attack.rule_logistics"
+            else:
+                rule_key = "ui.attack.rule_infantry"
+
+            yield ChoiceRequest(
+                player_id=player.agent_id(),
+                choicetype=ChoiceType.YES_NO,
+                options=[0],
+                num_choices=1,
+                description=tf("ui.attack.take_from_deck", n=draw_n),
+                payload={
+                    "reason": "attack_take_from_deck",
+                    "count": draw_n,
+                    "money_n": money_n,
+                    "damage_n": damage_n,
+                    "deck_key": "damage",
+                    "unit_type": UNIT_TYPE_STR[unit.unittype],
+                    "unit_type_label": unit_type_label(unit.unittype),
+                    "rule": t(rule_key),
+                    "keep_hint": t("ui.attack.take_hint"),
+                },
+            )
+            drawn = engine.draw_damage_for_attack(draw_n)
+            drawn_views = engine.describe_damage_cards(drawn)
+            money_ids: list[int] = []
+            damage_ids: list[int] = []
+
+            if not drawn:
+                early = engine.check_money_pool_exhausted()
+                if early is not None:
+                    effects.append(early.message or t("log.game_over"))
+                else:
+                    effects.append(t("log.no_damage"))
+            elif money_n <= 0 or len(drawn) <= money_n:
+                # Logistics (or short draw): every card is damage.
+                yield ChoiceRequest(
+                    player_id=player.agent_id(),
+                    choicetype=ChoiceType.YES_NO,
+                    options=[0],
+                    num_choices=1,
+                    description=t("ui.attack.confirm_damage"),
+                    payload={
+                        "reason": "attack_confirm_damage",
+                        "count": len(drawn),
+                        "money_n": 0,
+                        "damage_n": len(drawn),
+                        "deck_key": "damage",
+                        "unit_type": UNIT_TYPE_STR[unit.unittype],
+                        "unit_type_label": unit_type_label(unit.unittype),
+                        "rule": t(rule_key),
+                        "keep_hint": t("ui.attack.damage_only_hint"),
+                        "cards": drawn_views,
+                    },
+                )
+                damage_ids = list(drawn)
+            else:
+                pick_damage = min(damage_n, len(drawn) - money_n)
+                pick_damage = max(1, pick_damage)
+                picked = yield ChoiceRequest(
+                    player_id=player.agent_id(),
+                    choicetype=ChoiceType.CHOOSE_CARD,
+                    options=list(drawn),
+                    num_choices=pick_damage,
+                    description=tf("ui.attack.pick_damage", n=pick_damage),
+                    payload={
+                        "reason": "attack_assign_damage",
+                        "count": len(drawn),
+                        "money_n": len(drawn) - pick_damage,
+                        "damage_n": pick_damage,
+                        "deck_key": "damage",
+                        "unit_type": UNIT_TYPE_STR[unit.unittype],
+                        "unit_type_label": unit_type_label(unit.unittype),
+                        "rule": t(rule_key),
+                        "keep_hint": t("ui.attack.assign_damage_hint"),
+                        "cards": drawn_views,
+                    },
+                )
+                damage_ids = list(picked)[:pick_damage]
+                money_ids = [cid for cid in drawn if cid not in damage_ids]
+
+            cash_from_cards = 0
+            for mid in money_ids:
+                cash_from_cards += engine.claim_damage_as_money(player, mid)
+            if cash_from_cards > 0:
+                rewards.append(
+                    reward("log.for_attack", cash=raha(cash_from_cards))
+                )
+
+            destroyed_name = engine.resistance.name
+            if damage_ids:
+                status, msg = engine.apply_damage_cards_to_resistance(
+                    player, damage_ids
+                )
+            else:
+                status, msg = 0, t("log.no_damage")
+            effects.append(msg)
+            hit_pay = _cash_for_resistance_hit(player, status)
+            destroy_pay = getattr(engine.resistance, "last_destroy_reward", None)
+            if destroy_pay:
+                rewards.append(destroy_pay)
+                engine.resistance.last_destroy_reward = None
+            if hit_pay:
+                rewards.append(hit_pay)
+            if status == 2:
+                yield from _pause_loot_if_any(
+                    engine, resistance_name=destroyed_name
+                )
+            early = engine.check_money_pool_exhausted()
+            if early is not None and early.message:
+                effects.append(early.message)
+        else:
+            # Legacy: mauling draw (I=1, P=high of 2, L=low of 2).
+            damage, _kept, drawn_views = engine.draw_mauling_for_attack(unit)
+            draw_n = 1 if unit.unittype == UnitType.INFANTRY else 2
+            if unit.unittype == UnitType.PANZER:
+                rule_key = "ui.attack.rule_panzer"
+            elif unit.unittype == UnitType.LOGISTICS:
+                rule_key = "ui.attack.rule_logistics"
+            else:
+                rule_key = "ui.attack.rule_infantry"
+            prompt_key = (
+                "ui.attack.draw_one" if draw_n == 1 else "ui.attack.draw_two"
+            )
+            yield ChoiceRequest(
+                player_id=player.agent_id(),
+                choicetype=ChoiceType.YES_NO,
+                options=[0],
+                num_choices=1,
+                description=t(prompt_key),
+                payload={
+                    "reason": "attack_draw_mauling",
+                    "count": draw_n,
+                    "unit_type": UNIT_TYPE_STR[unit.unittype],
+                    "unit_type_label": unit_type_label(unit.unittype),
+                    "rule": t(rule_key),
+                    "keep_hint": t("ui.attack.keep_hint"),
+                    "damage": damage,
+                    "kept_id": _kept,
+                    "cards": drawn_views,
+                },
+            )
+            engine.claim_attack_mauling(player, _kept)
+            destroyed_name = engine.resistance.name
+            status, msg = engine.resistance.take_damage(
+                UNIT_TYPE_LETTER[unit.unittype],
+                f"={damage}",
+                player=player,
+                mauling_id=_kept,
+            )
+            effects.append(msg)
+            hit_pay = _cash_for_resistance_hit(player, status)
+            from .config import ATTACK_CASH
+            if ATTACK_CASH > 0 and _kept is not None:
+                player.get_cash(ATTACK_CASH, source="attack")
+                rewards.append(reward("log.for_attack", cash=raha(ATTACK_CASH)))
+            destroy_pay = getattr(engine.resistance, "last_destroy_reward", None)
+            if destroy_pay:
+                rewards.append(destroy_pay)
+                engine.resistance.last_destroy_reward = None
+            if hit_pay:
+                rewards.append(hit_pay)
+            if status == 2:
+                yield from _pause_loot_if_any(
+                    engine, resistance_name=destroyed_name
+                )
 
     elif name == ActionName.ASSAULT:
         old_pos = actor_idx
@@ -746,11 +903,14 @@ def resolve_action(
                 new_zone=unit.zone(),
             )
         )
+        destroyed_name = engine.resistance.name
         status, msg = engine.resistance.take_damage(
             UNIT_TYPE_LETTER[unit.unittype], f"={modifier}", player=player
         )
         effects.append(msg)
         _note_resistance_pay(engine, player, status, rewards)
+        if status == 2:
+            yield from _pause_loot_if_any(engine, resistance_name=destroyed_name)
 
     elif name == ActionName.RETREAT:
         # Suojatulta! → retreat one slot toward the rear, then deal damage.
@@ -767,11 +927,14 @@ def resolve_action(
                 new_zone=unit.zone(),
             )
         )
+        destroyed_name = engine.resistance.name
         status, msg = engine.resistance.take_damage(
             UNIT_TYPE_LETTER[unit.unittype], modifier, player=player
         )
         effects.append(msg)
         _note_resistance_pay(engine, player, status, rewards)
+        if status == 2:
+            yield from _pause_loot_if_any(engine, resistance_name=destroyed_name)
 
     elif name == ActionName.BYPASS:
         new_pos = _shift_off_mauling(engine, unit, unit.bypass_distance(modifier))
@@ -783,6 +946,7 @@ def resolve_action(
             player.get_cash(loot_cash, source="exit loot")
         if engine is not None:
             engine.recycle_damage_markers(unit)
+        unit.discard_attached_actions()
         convoy.units.pop(unit.index())
         effects.append(tf("log.exit", cash=raha(loot_cash)))
 
@@ -858,6 +1022,9 @@ def resolve_action(
             unit.actioncard.append(card)
             unit.actiontaken.append(None)
             unit.action_resolution.append(None)
+            unit.action_tiring.append(False)
+            unit.action_flipped.append(False)
+            unit.action_tucked.append(False)
             player.place_action_card(card)
             effects.append(tf("log.wait_queued", card=card))
 
@@ -885,7 +1052,7 @@ def resolve_action(
 
     elif name == ActionName.SOBER_UP:
         officer = _has_officer(unit, "sober_up")
-        unit.under_influence = 0
+        unit.clear_influence()
         if officer:
             _discard_officer(unit, officer)
         effects.append(t("log.sober"))
@@ -943,24 +1110,27 @@ def resolve_action(
         effects.append(msg)
 
     elif name == ActionName.REST:
-        # Tired and under_influence are the same burden for this bonus.
-        if unit.tired + unit.under_influence >= 3:
-            engine.note_shaping("rest_relief", player.number)
-        if modifier == 2 and unit.can_rest_with_cards():
-            old = unit.tired
-            unit.rest_with_cards()
-            effects.append(tf("log.rest_with_cards", old=old, new=unit.tired))
+        if not unit.can_rest():
+            # Not tired and not under the influence: Rest fails → frustrated
+            # (sober unit becomes under the influence).
+            unit.become_frustrated()
+            engine.note_shaping("frustrated", player.number)
+            effects.append(t("log.rest_frustrated"))
         else:
-            old = unit.tired
+            # Tired marks and under_influence are the same burden for this bonus.
+            if unit.tired + unit.under_influence >= 3:
+                engine.note_shaping("rest_relief", player.number)
+            had_cards = sum(1 for c in unit.actioncard if c is not None)
             was_drunk = unit.under_influence
             unit.rest()
             if was_drunk:
                 effects.append(t("log.rest_sober"))
-            else:
-                effects.append(tf("log.rest", old=old, new=unit.tired))
+            if had_cards:
+                effects.append(tf("log.rest_discard_actions", n=had_cards))
 
     elif name == ActionName.SUICIDAL_ATTACK:
         damage = modifier if modifier else 5
+        destroyed_name = engine.resistance.name
         status, msg = engine.resistance.take_damage(
             UNIT_TYPE_LETTER[unit.unittype], damage, player=player
         )
@@ -968,6 +1138,8 @@ def resolve_action(
         _note_resistance_pay(engine, player, status, rewards)
         convoy.apply_damage(1, unit=unit)
         effects.append(t("log.self_damage"))
+        if status == 2:
+            yield from _pause_loot_if_any(engine, resistance_name=destroyed_name)
 
     elif name == ActionName.SELL:
         paid = yield from _select_payment_cards(
@@ -988,6 +1160,7 @@ def resolve_action(
             player.get_cash(loot_cash, source="exit loot")
         if engine is not None:
             engine.recycle_damage_markers(unit)
+        unit.discard_attached_actions()
         convoy.units.pop(unit.index())
         effects.append(
             tf(
@@ -1000,15 +1173,32 @@ def resolve_action(
     else:
         effects.append(tf("log.unimplemented", name=name))
 
-    if action.get("tire"):
-        unit.tire()
-    if action.get("intoxicate"):
+    tires = bool(action.get("tire"))
+    intoxicates = bool(action.get("intoxicate"))
+    idx = getattr(engine, "current_action_index", None)
+    card_index = idx if isinstance(idx, int) else None
+    if intoxicates:
         was_sober = unit.under_influence == 0
-        unit.under_influence = 1
         if was_sober and unit.convoy is not None:
             engine._note_event(
                 EVENT_INFLUENCE, actor=player.number, target=unit.index(), amount=1
             )
+
+    # Only the action card stays as a tiredness / influence marker.
+    # Cost cards were already discarded. Non-marker action cards go to discard
+    # (unless Order is lending the card — then it returns to the orderer's hand).
+    if not action.get("is_officer_discard") and name != ActionName.REST:
+        unit.settle_played_card(
+            cardnumber,
+            card_index,
+            tiring=tires,
+            flipped=intoxicates,
+            discard_if_free=cost_player is None,
+        )
+    elif tires:
+        unit.mark_tiring(card_index)
+    elif intoxicates:
+        unit.mark_flipped(card_index)
 
     if action.get("is_officer_discard") and action.get("officer"):
         _discard_officer(unit, action["officer"])
@@ -1088,7 +1278,10 @@ def _apply_pillage_reward(
         if _ignores_pillage_intoxication(unit):
             intoxicate_ignored = True
         else:
-            unit.under_influence = 1
+            # Rotate the current action card (the one used to pillage).
+            engine = getattr(unit, "engine", None)
+            idx = getattr(engine, "current_action_index", None) if engine else None
+            unit.mark_flipped(idx if isinstance(idx, int) else None)
             became_influenced = True
     return {
         "cash": cash,
@@ -1272,7 +1465,81 @@ def _resolve_service(
     assert target is not None
     from .config import SERVICE_CASH, SERVICE_TIREDNESS
 
-    target.tired = max(0, target.tired - int(SERVICE_TIREDNESS))
+    need = max(1, int(SERVICE_TIREDNESS))
+    choices = target.tiredness_marker_choices()
+
+    def _apply_service_picks(picks: list[dict]) -> None:
+        old_idx = [c["index"] for c in picks if c["kind"] == "old_action"]
+        action_idx = [c["index"] for c in picks if c["kind"] == "action"]
+        damage_idx = [c["index"] for c in picks if c["kind"] == "damage"]
+        if old_idx:
+            target.discard_old_tiring_at(old_idx)
+        if action_idx:
+            target.discard_tiring_at(action_idx)
+        if damage_idx:
+            target.discard_tiring_damage_at(damage_idx)
+
+    if not choices:
+        pass
+    elif need >= len(choices):
+        _apply_service_picks(choices)
+    elif len(choices) == 1:
+        _apply_service_picks(choices)
+    else:
+        # Servicing player picks which tiredness marker(s) go to discard.
+        options = list(range(len(choices)))
+        marker_views = []
+        for opt_i, choice in enumerate(choices):
+            if choice["kind"] in ("action", "old_action"):
+                faces = _card_faces(target, choice["card_id"])
+                names = "/".join(
+                    str(f.get("name") or f.get("action_name") or "?") for f in faces
+                )
+            else:
+                names = "T"
+            marker_views.append(
+                {
+                    "option": opt_i,
+                    "kind": choice["kind"],
+                    "index": choice["index"],
+                    "card_id": choice.get("card_id"),
+                    "names": names,
+                    "flipped": bool(choice.get("flipped")),
+                    "damage_face": choice.get("damage_face"),
+                }
+            )
+        desc = tf(
+            "log.service_choose_marker",
+            label=unit_log_label(target),
+            n=need,
+        )
+        for view in marker_views:
+            kind = "T" if view["kind"] == "damage" else "action"
+            desc += f"\n  {view['option']}: [{kind}] #{view['card_id']} {view['names']}"
+        pick = yield ChoiceRequest(
+            player_id=unit.player.agent_id(),
+            choicetype=(
+                ChoiceType.CHOOSE_CARD
+                if need == 1
+                else ChoiceType.CHOOSE_CARDS_TO_DISCARD
+            ),
+            options=options,
+            num_choices=need,
+            description=desc,
+            payload={
+                "reason": "service_marker",
+                "unit_index": unit.index(),
+                "target_index": target.index(),
+                "count": need,
+                "markers": marker_views,
+            },
+        )
+        chosen_opts = [int(x) for x in pick[:need]]
+        illegal = [i for i in chosen_opts if i not in options]
+        if illegal or len(set(chosen_opts)) < len(chosen_opts):
+            raise ValueError(f"service marker choice {chosen_opts} not in {options}")
+        _apply_service_picks([choices[i] for i in chosen_opts])
+
     msg = tf("log.service", label=unit_log_label(target))
     if SERVICE_CASH > 0:
         unit.player.get_cash(SERVICE_CASH, source="service")
@@ -1295,27 +1562,52 @@ def _pause_after_log(
     description: str,
     *,
     reason: str = "log_pause",
+    **extra: Any,
 ) -> Generator[ChoiceRequest, list[int], None]:
     """Optional continue prompt after a log-worthy event (reveal, action, etc.)."""
     from .engine import ChoiceRequest
 
     if not getattr(engine, "pause_after_actions", True):
         return
+    payload = {"reason": reason, **extra}
     yield ChoiceRequest(
         player_id=f"player_{getattr(engine, 'human_seat', 0)}",
         choicetype=ChoiceType.LOG_PAUSE,
         options=[0],
         num_choices=1,
         description=description,
-        payload={"reason": reason},
+        payload=payload,
     )
 
 
 def _pause_after_reveal(
-    engine: GameEngine, description: str
+    engine: GameEngine,
+    description: str,
+    **extra: Any,
 ) -> Generator[ChoiceRequest, list[int], None]:
     """Optional continue prompt after a single card reveal."""
-    yield from _pause_after_log(engine, description, reason="reveal_pause")
+    yield from _pause_after_log(
+        engine, description, reason="reveal_pause", **extra
+    )
+
+
+def _pause_loot_if_any(
+    engine: GameEngine, *, resistance_name: str = ""
+) -> Generator[ChoiceRequest, list[int], None]:
+    """Show newly queued pillage cards after a resistance is destroyed."""
+    cards = list(getattr(engine, "last_loot_cards", None) or [])
+    if not cards:
+        return
+    engine.last_loot_cards = []
+    name = resistance_name or t("deck.resistance")
+    yield from _pause_after_log(
+        engine,
+        tf("ui.resistance.loot_pause", name=name),
+        reason="resistance_loot",
+        cards=cards,
+        deck_key="pillage",
+        resistance_name=name,
+    )
 
 
 def pause_after_action(
@@ -1519,9 +1811,19 @@ def _resolve_scout_from_deck(
         amount=1,
         card_visible=True,
     )
-    yield from _pause_after_reveal(
+    keep_offer = next((o for o in offers if o.get("id") == keep), None) or {
+        "id": keep,
+        "name": keep_name,
+        "visible": True,
+    }
+    yield from _pause_after_log(
         engine,
         tf("log.deck_pause", queue=queue_name(qname), name=keep_name),
+        reason="scout_selected",
+        card=keep_offer,
+        deck_key=qname,
+        verb=verb,
+        title=tf("ui.scout.selected_title", queue=queue_name(qname)),
     )
     return found
 
@@ -1668,6 +1970,7 @@ def resolve_scout(
             revealed.append(pay)
 
     revealed_faces: list[tuple[str, str]] = []
+    revealed_card_views: list[dict[str, Any]] = []
     for code, indices in chosen_by_queue.items():
         queue = _queue_by_scout_code(engine, code)
         qname = SCOUT_QUEUE_NAMES[code]
@@ -1691,6 +1994,9 @@ def resolve_scout(
                 card_visible=True,
             )
             revealed_faces.append((queue_name(qname), card_name))
+            offer = _drawn_card_offer(engine, code, card_id)
+            offer["queue"] = qname
+            revealed_card_views.append(offer)
 
     if revealed_faces:
         if len(revealed_faces) == 1:
@@ -1698,12 +2004,18 @@ def resolve_scout(
             yield from _pause_after_reveal(
                 engine,
                 tf("log.reveal_pause", queue=qlabel, name=card_name),
+                card=revealed_card_views[0] if revealed_card_views else None,
+                cards=revealed_card_views,
+                deck_key=revealed_card_views[0].get("queue") if revealed_card_views else None,
+                title=t("ui.scout.revealed_title"),
             )
         else:
             names = ", ".join(f"*{name}* ({qlabel})" for qlabel, name in revealed_faces)
             yield from _pause_after_reveal(
                 engine,
                 tf("log.reveal_cards_pause", names=names),
+                cards=revealed_card_views,
+                title=t("ui.scout.revealed_title"),
             )
 
     for code, indices in chosen_by_queue.items():
@@ -1896,33 +2208,116 @@ def mauling_target_units(convoy: Convoy, target: str) -> list[Unit]:
     raise ValueError(f"unhandled mauling target kind {kind}")
 
 
-def _apply_category_hit(engine: GameEngine, unit: Unit, category: int, attack_type: str) -> str:
-    """Lower the category for matching defence, then draw that deck."""
+def _apply_printed_hit(
+    engine: GameEngine,
+    unit: Unit,
+    damage: int | str,
+    attack_type: str,
+    *,
+    damage_card_id: int | None = None,
+) -> str:
+    """Apply printed mauling damage; matching defence lowers HP hits by 1 each."""
     convoy = engine.convoy
     assert convoy is not None
     label = unit_log_label(unit)
     engine.note_struck_unit(unit)
-    cat = convoy.category_after_defence(unit, category, attack_type)
-    note = ""
-    if cat != category:
-        note = tf("log.category_lowered", label=label, old=category, new=cat)
-    if cat <= 0:
-        return note or tf("log.category_dodged", label=label, category=category)
-    damage = engine.draw_hit_damage(cat)
     if damage == "T":
-        unit.tire()
-        line = tf("log.category_tired", label=label, category=cat)
-    elif isinstance(damage, int) and damage <= 0:
-        line = tf("log.category_zero", label=label, category=cat)
-    else:
-        line = convoy.apply_damage(int(damage), unit=unit, attack_type=attack_type)
-        engine.note_shaping("mauling_damage", unit.player.number, damage=int(damage))
-        if unit in convoy.units:
-            engine.attach_damage_marker(unit, int(damage), category=cat)
-    engine.discard_unclaimed_hits()
+        if damage_card_id is not None and unit in convoy.units:
+            # T card stays on the unit as a tiredness marker until Rest/Service.
+            engine.attach_damage_marker(
+                unit, "T", damage_card_id=damage_card_id
+            )
+        elif damage_card_id is not None:
+            engine.damage_deck.discard_card(damage_card_id)
+        else:
+            unit.tire()
+        return tf("log.category_tired", label=label, category=0)
+    dealt = convoy.damage_after_defence(unit, int(damage), attack_type)
+    note = ""
+    if dealt != int(damage):
+        note = tf("log.category_lowered", label=label, old=int(damage), new=dealt)
+    if dealt <= 0:
+        if damage_card_id is not None:
+            engine.damage_deck.discard_card(damage_card_id)
+        return note or tf("log.category_dodged", label=label, category=int(damage))
+    line = convoy.apply_damage(dealt, unit=unit, attack_type=attack_type)
+    engine.note_shaping("mauling_damage", unit.player.number, damage=dealt)
+    if unit in convoy.units:
+        # Stick the physical card showing its printed face (not post-defence).
+        face = int(damage)
+        engine.attach_damage_marker(
+            unit, face, damage_card_id=damage_card_id
+        )
+    elif damage_card_id is not None:
+        engine.damage_deck.discard_card(damage_card_id)
     if note:
         return one_line(f"{note}, {line}")
     return line
+
+
+def _apply_mauling_damage_cards(
+    engine: GameEngine,
+    unit: Unit,
+    card_ids: list[int],
+    attack_type: str,
+) -> str:
+    """Apply drawn damage cards: T sticks as tiredness; others stick as HP hits."""
+    convoy = engine.convoy
+    assert convoy is not None
+    label = unit_log_label(unit)
+    engine.note_struck_unit(unit)
+
+    tire_ids: list[int] = []
+    hurt_ids: list[int] = []
+    total = 0
+    for cid in card_ids:
+        card = engine.damage_deck.names_and_effects.get(cid)
+        raw = getattr(card, "damage", 0) if card is not None else 0
+        if raw == "T":
+            tire_ids.append(cid)
+        else:
+            hurt_ids.append(cid)
+            total += int(raw or 0)
+
+    parts: list[str] = []
+    if tire_ids:
+        if unit in convoy.units:
+            for cid in tire_ids:
+                engine.attach_damage_marker(unit, "T", damage_card_id=cid)
+        else:
+            for cid in tire_ids:
+                engine.damage_deck.discard_card(cid)
+        parts.append(tf("log.category_tired", label=label, category=0))
+
+    if not hurt_ids:
+        return one_line(", ".join(parts)) if parts else t("log.no_damage")
+
+    dealt = convoy.damage_after_defence(unit, total, attack_type) if total > 0 else 0
+    if total > 0 and dealt != total:
+        parts.append(
+            tf("log.category_lowered", label=label, old=total, new=dealt)
+        )
+    if dealt > 0:
+        parts.append(convoy.apply_damage(dealt, unit=unit, attack_type=attack_type))
+        engine.note_shaping("mauling_damage", unit.player.number, damage=dealt)
+    elif total > 0:
+        parts.append(tf("log.category_dodged", label=label, category=total))
+
+    if unit in convoy.units:
+        for cid in hurt_ids:
+            card = engine.damage_deck.names_and_effects.get(cid)
+            raw = getattr(card, "damage", 0) if card is not None else 0
+            engine.attach_damage_marker(unit, int(raw or 0), damage_card_id=cid)
+    else:
+        for cid in hurt_ids:
+            engine.damage_deck.discard_card(cid)
+
+    return one_line(", ".join(parts)) if parts else t("log.no_damage")
+
+
+def _apply_category_hit(engine: GameEngine, unit: Unit, category: int, attack_type: str) -> str:
+    """Legacy path: treat category as printed damage (no hit-deck draw)."""
+    return _apply_printed_hit(engine, unit, int(category), attack_type)
 
 
 def resolve_mauling(
@@ -1931,10 +2326,9 @@ def resolve_mauling(
     """
     Apply one mauling card.
 
-    Hit-category damage draws that category's deck (1, 3, 5, or 10). A matching
-    defence lowers the category one step per defender before the draw.
+    Printed ``big_damage`` hits the target (defence lowers by 1 each).
     Forced discard yields a CHOOSE_CARDS_TO_DISCARD; if the player cannot pay,
-    fail_hit_category damage is drawn instead.
+    ``fail_hit_category`` is applied as flat damage instead.
     """
     from .engine import ChoiceRequest
 
@@ -1942,6 +2336,15 @@ def resolve_mauling(
     effect = mauling["effect"]
     target = effect["target"]
     hit_cat = int(effect.get("hit_category") or 0)
+    damage_draw = str(effect.get("damage_draw") or "").strip()
+    if "big_damage" in effect:
+        raw_big = effect.get("big_damage")
+        if isinstance(raw_big, str) and str(raw_big).strip().upper() == "T":
+            big: int | str = "T"
+        else:
+            big = int(raw_big or 0)
+    else:
+        big = hit_cat
     discard_n = int(effect.get("discard") or 0)
     fail_hit = int(effect.get("fail_hit_category") or 0)
     # Attack type vs defence soak (default ground). See AttackType.
@@ -1950,30 +2353,123 @@ def resolve_mauling(
         atype = atype[0]
     atype = str(atype)[0].upper() if atype else AttackType.GROUND
 
+    use_damage_draws = bool(
+        engine.uses_damage_deck() and damage_draw and damage_draw not in ("0",)
+    )
+    applied_damage_ids: list[int] = []
+
     if atype == AttackType.RESISTANCE:
-        # Category comes from the active resistance card. The target stays the
+        # Damage comes from the active resistance card. The target stays the
         # one printed on this mauling card; the resistance card's counterattack
         # target is not used.
         atype = AttackType.GROUND
+        use_damage_draws = False
         if engine.resistance.active:
-            if hit_cat > 0:
-                hit_cat = engine.resistance.resistance_attack_category
+            if hit_cat > 0 or (isinstance(big, int) and big > 0) or big == "T":
+                big = int(engine.resistance.resistance_attack_category or 0)
             if fail_hit > 0:
-                fail_hit = engine.resistance.resistance_attack_category
+                fail_hit = int(engine.resistance.resistance_attack_category or 0)
         else:
-            hit_cat = 0
+            big = 0
             fail_hit = 0
 
     parts: list[str] = []
     convoy = engine.convoy
     assert convoy is not None
+    choice_player = f"player_{getattr(engine, 'human_seat', 0)}"
 
-    if hit_cat > 0:
+    if use_damage_draws:
+        from .cards import mauling_draw_count
+
+        if damage_draw == "T":
+            targets = [
+                u for u in mauling_target_units(convoy, target) if u in convoy.units
+            ]
+            for unit in targets:
+                parts.append(_apply_printed_hit(engine, unit, "T", atype))
+        else:
+            draw_n = mauling_draw_count(damage_draw)
+            yield ChoiceRequest(
+                player_id=choice_player,
+                choicetype=ChoiceType.YES_NO,
+                options=[0],
+                num_choices=1,
+                description=tf("ui.mauling.take_from_deck", n=draw_n),
+                payload={
+                    "reason": "mauling_take_from_deck",
+                    "count": draw_n,
+                    "mode": damage_draw,
+                    "deck_key": "damage",
+                    "mauling_name": mauling.get("name", ""),
+                    "target": effect.get("target_label") or target,
+                    "rule": t(f"mauling.draw_{damage_draw}"),
+                },
+            )
+            drawn = engine.draw_damage_for_attack(draw_n)
+            applied_damage_ids, discarded, drawn_views = (
+                engine.select_mauling_damage_cards(damage_draw, drawn)
+            )
+            for cid in discarded:
+                engine.damage_deck.discard_card(cid)
+
+            targets = [
+                u for u in mauling_target_units(convoy, target) if u in convoy.units
+            ]
+            yield ChoiceRequest(
+                player_id=choice_player,
+                choicetype=ChoiceType.YES_NO,
+                options=[0],
+                num_choices=1,
+                description=t("ui.mauling.confirm_damage"),
+                payload={
+                    "reason": "mauling_confirm_damage",
+                    "count": len(drawn),
+                    "mode": damage_draw,
+                    "deck_key": "damage",
+                    "mauling_name": mauling.get("name", ""),
+                    "target": effect.get("target_label") or target,
+                    "cards": drawn_views,
+                    "applied_ids": list(applied_damage_ids),
+                    "keep_hint": t("ui.mauling.applied_hint"),
+                },
+            )
+            if not targets:
+                for cid in applied_damage_ids:
+                    engine.damage_deck.discard_card(cid)
+            else:
+                # Physical cards stick only on the first target; others get HP only.
+                first, *rest = targets
+                parts.append(
+                    _apply_mauling_damage_cards(
+                        engine, first, list(applied_damage_ids), atype
+                    )
+                )
+                # Recompute flat total for secondary targets (cards already stuck).
+                total = 0
+                tire = False
+                for cid in applied_damage_ids:
+                    card = engine.damage_deck.names_and_effects.get(cid)
+                    raw = getattr(card, "damage", 0) if card is not None else 0
+                    if raw == "T":
+                        tire = True
+                    else:
+                        total += int(raw or 0)
+                # Physical cards stuck on the first target. Secondary targets get
+                # the same effect without duplicate card markers.
+                for unit in rest:
+                    if unit not in convoy.units:
+                        continue
+                    if tire:
+                        parts.append(_apply_printed_hit(engine, unit, "T", atype))
+                    if total > 0:
+                        parts.append(
+                            _apply_printed_hit(engine, unit, total, atype)
+                        )
+    elif big == "T" or (isinstance(big, int) and big > 0):
         for unit in mauling_target_units(convoy, target):
-            # Unit may have been removed by an earlier hit in this card.
             if unit not in convoy.units:
                 continue
-            parts.append(_apply_category_hit(engine, unit, hit_cat, atype))
+            parts.append(_apply_printed_hit(engine, unit, big, atype))
 
     if discard_n > 0:
         for unit in mauling_target_units(convoy, target):
@@ -2007,7 +2503,7 @@ def resolve_mauling(
                     tf("log.discarded", label=unit_log_label(unit), n=discard_n)
                 )
             elif fail_hit > 0:
-                msg = _apply_category_hit(engine, unit, fail_hit, atype)
+                msg = _apply_printed_hit(engine, unit, fail_hit, atype)
                 parts.append(
                     tf(
                         "log.cannot_discard_hit",

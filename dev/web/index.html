@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>65km Convoy</title>
-  <link rel="stylesheet" href="/static/style.css?v=help13" />
+  <link rel="stylesheet" href="/static/style.css?v=help33" />
 </head>
 <body>
   <header class="top">
@@ -13,21 +13,16 @@
       <p class="tag">Useampi pelaaja, useampi peli</p>
     </div>
     <div id="markerTray" class="marker-tray" aria-label="Statusmerkit">
-      <div class="marker-pile" data-kind="tired" title="Väsymys">
-        <span class="status-chip tired"></span>
-        <span class="status-chip tired"></span>
-        <span class="status-chip tired"></span>
-      </div>
-      <div class="marker-pile" data-kind="influence" title="Humala">
-        <span class="status-chip influence"></span>
-        <span class="status-chip influence"></span>
-      </div>
       <div class="marker-pile marker-pile-card" data-kind="damage" title="Vahinko">
         <span class="dmg-card"><span class="dmg-boom" aria-hidden="true">💥</span><span class="dmg-num">1</span></span>
       </div>
       <div class="marker-pile" data-kind="atrocity" title="Hirmuteko">
         <span class="status-chip atrocity"></span>
         <span class="status-chip atrocity"></span>
+      </div>
+      <div class="marker-pile symbol-preview" data-kind="influence" title="Päihtynyt">
+        <span class="status-chip influence" aria-hidden="true"></span>
+        <span class="status-chip influence" aria-hidden="true"></span>
       </div>
     </div>
   </header>
@@ -248,6 +243,6 @@
   </main>
 
   <script src="/static/transport.js?v=pyodide-play"></script>
-  <script src="/static/app.js?v=help13"></script>
+  <script src="/static/app.js?v=help33"></script>
 </body>
 </html>

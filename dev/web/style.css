@@ -21,6 +21,14 @@
   --player-4: #9b5cc4;
   --font-display: "Libre Baskerville", "Palatino Linotype", Palatino, serif;
   --font-body: "Source Sans 3", "Segoe UI", sans-serif;
+
+  /* Status symbols — override these to retheme markers. */
+  --symbol-tired: "";
+  --symbol-tired-color: #3dce6a;
+  --symbol-influence: "🍸";
+  --symbol-influence-color: #e6c84a;
+  --symbol-atrocity: "💀";
+  --symbol-atrocity-color: #ffffff;
 }
 
 * { box-sizing: border-box; }
@@ -109,24 +117,208 @@ body {
 .marker-pile .status-chip:nth-child(3) { transform: translate(-50%, -48%); }
 
 .status-chip {
-  display: inline-block;
-  width: 0.85rem;
-  height: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.95rem;
+  height: 0.95rem;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.45);
   box-shadow:
     inset 0 0 0 1px rgba(0, 0, 0, 0.25),
     0 1px 2px rgba(0, 0, 0, 0.35);
   flex: 0 0 auto;
+  font-size: 0.72rem;
+  line-height: 1;
+  background: transparent;
 }
 
-.status-chip.tired { background: #3dce6a; }
-.status-chip.influence { background: #e6c84a; }
+.status-chip.tired {
+  background: var(--symbol-tired-color);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.status-chip.tired::before {
+  content: var(--symbol-tired);
+}
+
+.status-chip.influence {
+  background: rgba(0, 0, 0, 0.35);
+  color: var(--symbol-influence-color);
+  border-color: color-mix(in srgb, var(--symbol-influence-color) 55%, transparent);
+  font-size: 0.78rem;
+}
+
+.status-chip.influence::before {
+  content: var(--symbol-influence);
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.8));
+}
+
+.action-card.is-tiring {
+  box-shadow: 0 0 0 2px rgba(61, 206, 106, 0.35);
+}
+
+.action-card.is-flipped {
+  transform: rotate(180deg);
+  box-shadow: 0 0 0 2px rgba(230, 200, 74, 0.55);
+}
+
+.action-card.service-marker-choice {
+  cursor: pointer;
+  outline: 2px solid rgba(61, 206, 106, 0.85);
+  outline-offset: 2px;
+}
+
+.service-marker-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-start;
+}
+
+.fancy-damage .corner-mark.corner-br {
+  position: absolute;
+  bottom: 0.25rem;
+  right: 0.25rem;
+}
+
+.fancy-queue-card.fancy-damage {
+  position: relative;
+}
+
+.action-card {
+  position: relative;
+}
+
+.corner-mark {
+  position: absolute;
+  z-index: 5;
+  width: 0.95rem;
+  height: 0.95rem;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.2),
+    0 1px 2px rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  line-height: 1;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.corner-mark.corner-tl {
+  top: 0.25rem;
+  left: 0.25rem;
+}
+
+.corner-mark.corner-br {
+  bottom: 0.25rem;
+  right: 0.25rem;
+}
+
+.corner-mark.symbol-tired,
+.corner-mark.green {
+  background: var(--symbol-tired-color);
+  color: var(--symbol-tired-color);
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.corner-mark.symbol-tired::before,
+.corner-mark.green::before {
+  content: var(--symbol-tired);
+}
+
+.corner-mark.symbol-influence,
+.corner-mark.yellow {
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--symbol-influence-color);
+  border-color: color-mix(in srgb, var(--symbol-influence-color) 55%, transparent);
+  font-size: 0.78rem;
+}
+
+.corner-mark.symbol-influence::before,
+.corner-mark.yellow::before {
+  content: var(--symbol-influence);
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.85));
+}
+
+.corner-mark.symbol-atrocity {
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--symbol-atrocity-color);
+  font-size: 0.72rem;
+}
+
+.corner-mark.symbol-atrocity::before {
+  content: var(--symbol-atrocity);
+}
+
+/* Tucked under the unit after bookkeeping: bottom edge + status icon. */
+.action-marker-tucks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  justify-content: flex-start;
+  margin: -0.12rem 0 0.3rem 0.15rem;
+  min-height: 0.95rem;
+  position: relative;
+  z-index: 1;
+}
+
+.action-marker-strip {
+  position: relative;
+  width: 1.95rem;
+  height: 0.95rem;
+  border-radius: 0.15rem 0.15rem 0.35rem 0.35rem;
+  background: linear-gradient(180deg, #3a4558 0%, #2a3344 100%);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  overflow: visible;
+  flex: 0 0 auto;
+  padding: 0;
+}
+
+.action-marker-strip .corner-mark {
+  top: auto;
+  left: auto;
+  bottom: 0.1rem;
+  right: 0.12rem;
+  width: 0.72rem;
+  height: 0.72rem;
+  font-size: 0.62rem;
+}
+
+.action-marker-strip.is-influence {
+  border-color: rgba(230, 200, 74, 0.65);
+}
+
+.action-marker-strip.is-influence .corner-mark {
+  font-size: 0.7rem;
+}
+
+.action-marker-strip.is-tired:not(.is-influence) {
+  border-color: rgba(61, 206, 106, 0.55);
+}
+
+.action-marker-strip.damage-tire-strip {
+  background: linear-gradient(180deg, #4a2828 0%, #2a1414 100%);
+  border-color: rgba(61, 206, 106, 0.55);
+}
 .status-chip.damage { background: #d94a4a; }
 .status-chip.atrocity {
-  background: #f2f2f0;
-  border-color: rgba(255, 255, 255, 0.7);
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--symbol-atrocity-color);
+  border-color: rgba(255, 255, 255, 0.35);
+  font-size: 0.72rem;
 }
+
+.status-chip.atrocity::before {
+  content: var(--symbol-atrocity);
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.7));
+}
+
 
 .status-chip.flying {
   position: fixed;
@@ -1296,6 +1488,7 @@ section h2 {
 }
 
 .queue-card.fancy-queue-card {
+  position: relative;
   padding: 0.5rem 0.55rem;
   gap: 0.25rem;
 }
@@ -1305,9 +1498,359 @@ section h2 {
   background: linear-gradient(165deg, #3d1414 0%, #200c0c 55%, #120808 100%);
 }
 
+.queue-card.fancy-resistance .fancy-title {
+  padding-right: 2.2rem;
+}
+
 .queue-card.fancy-mauling {
   border-color: #6b3a8a;
   background: linear-gradient(165deg, #2a1838 0%, #180e22 55%, #0e0814 100%);
+  padding-bottom: 0;
+}
+
+.queue-card.fancy-mauling .fancy-title {
+  padding-left: 2.05rem;
+}
+
+.queue-card.fancy-damage {
+  border-color: #8a4a2a;
+  background: linear-gradient(165deg, #3a2014 0%, #221208 55%, #140a06 100%);
+  padding-bottom: 0;
+}
+
+.queue-card.fancy-damage .fancy-title {
+  padding-left: 2.05rem;
+}
+
+.attack-pick-card {
+  cursor: pointer;
+}
+
+.damage-face-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.2rem;
+  font-size: 1.55rem;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+}
+
+.damage-face-blank {
+  display: inline-block;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 0.2rem;
+  border: 1px dashed rgba(255, 255, 255, 0.28);
+  opacity: 0.65;
+}
+
+.damage-face-tire {
+  font-size: 1.45rem;
+  line-height: 1;
+}
+
+.damage-face-blasts {
+  letter-spacing: 0.04em;
+}
+
+.mauling-draw-badge {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.12rem;
+  margin-top: auto;
+  padding: 0.35rem 0.4rem 0.45rem;
+  border-top: 1px solid rgba(180, 140, 220, 0.22);
+  background: color-mix(in srgb, #2a1838 55%, transparent);
+}
+
+.mauling-draw-glyphs {
+  font-size: 1.15rem;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+}
+
+.mauling-draw-label {
+  font-size: 0.68rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: #e8d4f5;
+  opacity: 0.92;
+  text-align: center;
+}
+
+.fancy-title.has-badge-left {
+  padding-left: 2.05rem;
+}
+
+.fancy-title.has-badge-right {
+  padding-right: 2.6rem;
+}
+
+/* Shared gold money circle (resistance destroy / mauling keep / pillage cash). */
+.money-circle-badge,
+.destroy-reward-badge {
+  position: absolute;
+  top: 0.28rem;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.85rem;
+  min-height: 1.85rem;
+  padding: 0.12rem 0.28rem;
+  border-radius: 999px;
+  border: 2px solid #d4a84b;
+  background: color-mix(in srgb, #3a2a10 55%, rgba(0, 0, 0, 0.45));
+  color: #f0d078;
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  box-shadow: 0 0 0 1px rgba(212, 168, 75, 0.25);
+  pointer-events: none;
+}
+
+.money-circle-badge.badge-corner-left,
+.loot-luggage-badge.badge-corner-left {
+  left: 0.28rem;
+  right: auto;
+}
+
+.money-circle-badge.badge-corner-right,
+.destroy-reward-badge,
+.loot-luggage-badge.badge-corner-right {
+  right: 0.28rem;
+  left: auto;
+}
+
+/* Pillage loot: luggage mark + value in a golden rectangle. */
+.loot-luggage-badge {
+  position: absolute;
+  top: 0.28rem;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.14rem 0.32rem 0.14rem 0.18rem;
+  border-radius: 0.35rem;
+  border: 1.5px solid #d4a84b;
+  background: linear-gradient(
+    165deg,
+    color-mix(in srgb, #5a4418 70%, #1a1208) 0%,
+    color-mix(in srgb, #3a2a10 60%, rgba(0, 0, 0, 0.5)) 100%
+  );
+  color: #f0d078;
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  line-height: 1;
+  box-shadow: 0 0 0 1px rgba(212, 168, 75, 0.2);
+  pointer-events: none;
+}
+
+.loot-luggage-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  border: 1.5px solid #d4a84b;
+  background: color-mix(in srgb, #3a2a10 40%, rgba(0, 0, 0, 0.35));
+  font-size: 0.78rem;
+  line-height: 1;
+  /* Force a B/W baggage-claim glyph even when the OS paints emoji in color. */
+  filter: grayscale(1) contrast(1.35) brightness(1.15);
+}
+
+.loot-luggage-value {
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  min-width: 0.7rem;
+  text-align: center;
+}
+
+/* Bottom edge damage strip — one burst per HP, for tucking under units. */
+.mauling-damage-strip {
+  margin-top: auto;
+  margin-left: -0.55rem;
+  margin-right: -0.55rem;
+  margin-bottom: -0.35rem;
+  padding: 0.18rem 0.35rem 0.22rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.08rem;
+  border-top: 1px solid rgba(220, 140, 90, 0.35);
+  background: linear-gradient(
+    180deg,
+    rgba(40, 16, 12, 0.15) 0%,
+    rgba(60, 22, 12, 0.55) 100%
+  );
+  min-height: 1.35rem;
+}
+
+.mauling-damage-burst {
+  font-size: 0.92rem;
+  line-height: 1;
+  filter: drop-shadow(0 1px 0 rgba(0, 0, 0, 0.45));
+}
+
+.mauling-damage-strip-tire .status-chip.tired {
+  width: 1rem;
+  height: 1rem;
+}
+
+.damage-tuck-bursts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.05rem;
+  justify-content: center;
+  margin-top: 0.1rem;
+}
+
+.damage-tuck-bursts .mauling-damage-burst {
+  font-size: 0.72rem;
+}
+
+.attack-draw-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin: 0.35rem 0 0.15rem;
+  align-items: stretch;
+}
+
+.attack-draw-card {
+  position: relative;
+  width: 10.5rem;
+  min-height: 13rem;
+  height: auto;
+  max-height: none;
+}
+
+.attack-draw-card.is-discarded {
+  opacity: 0.55;
+  filter: grayscale(0.25);
+}
+
+.attack-draw-card.is-kept {
+  box-shadow: 0 0 0 2px rgba(240, 208, 120, 0.85);
+}
+
+.attack-draw-kept-label {
+  position: absolute;
+  left: 0.35rem;
+  bottom: 0.3rem;
+  z-index: 3;
+  padding: 0.08rem 0.28rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, #3a2a10 70%, rgba(0, 0, 0, 0.55));
+  border: 1px solid #d4a84b;
+  color: #f0d078;
+  font-size: 0.68rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+.attack-draw-unit {
+  margin: 0.15rem 0 0;
+  opacity: 0.85;
+  font-size: 0.92em;
+}
+
+.attack-keep-hint {
+  margin: 0.35rem 0 0;
+  font-size: 0.9em;
+  line-height: 1.35;
+  opacity: 0.92;
+}
+
+.resistance-damage-tucks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+  justify-content: flex-start;
+}
+
+.resistance-mauling-tuck {
+  width: 7.2rem;
+  min-height: 9.2rem;
+  height: auto;
+  max-height: none;
+  font-size: 0.85em;
+}
+
+.resistance-mauling-tuck.blink {
+  animation: chip-halo-blink 0.9s ease-in-out infinite;
+}
+
+.info-promotion-pool {
+  margin: 0 0 0.45rem;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  opacity: 0.92;
+}
+
+.info-money-tokens {
+  margin-top: 0.35rem;
+}
+
+.info-money-tokens-label {
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  opacity: 0.85;
+  margin-bottom: 0.2rem;
+}
+
+.info-money-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.money-token-card {
+  width: 5.6rem;
+  min-height: 7.2rem;
+  height: auto;
+  max-height: none;
+  font-size: 0.78em;
+}
+
+.info-reveal-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0.2rem;
+  align-items: stretch;
+}
+
+.info-reveal-card,
+.side-choice .pillage-choice {
+  width: 9.5rem;
+  min-height: 12rem;
+  height: auto;
+  max-height: none;
+}
+
+.info-reveal-log {
+  margin-top: 0.35rem;
+  opacity: 0.88;
+  font-size: 0.92em;
+}
+
+.side-choice .pillage-choices {
+  margin-top: 0.25rem;
 }
 
 .queue-card.fancy-mauling.has-formation {
@@ -1409,6 +1952,14 @@ section h2 {
   color: #cbb8d8;
 }
 .queue-card.fancy-mauling .fancy-section-box .section-title { color: #d4a0f0; }
+
+.queue-card.fancy-damage .fancy-eyebrow { color: #e0a080; }
+.queue-card.fancy-damage .fancy-title { color: #f5d4c0; border-bottom-color: rgba(220, 140, 100, 0.2); }
+.queue-card.fancy-damage .fancy-section-box {
+  border-color: rgba(220, 140, 100, 0.18);
+  color: #d8b8a8;
+}
+.queue-card.fancy-damage .fancy-section-box .section-title { color: #f0a070; }
 
 .queue-card.fancy-pillage {
   border-color: #8a5a2a;
@@ -1633,15 +2184,42 @@ section h2 {
 }
 
 .unit-tokens .atrocity {
-  display: inline-block;
-  width: 0.72em;
-  height: 0.72em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.95em;
+  height: 0.95em;
   border-radius: 50%;
-  background: #f2f2f0;
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--symbol-atrocity-color);
+  border: 1px solid rgba(255, 255, 255, 0.35);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
   vertical-align: middle;
   margin: 0 0.05em;
+  font-size: 0.72em;
+  line-height: 1;
+}
+
+.unit-tokens .atrocity::before {
+  content: var(--symbol-atrocity);
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.7));
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mauling-draw-tired .mauling-draw-glyphs {
+  display: inline-flex;
+  align-items: center;
 }
 
 .unit-meta {
@@ -2475,6 +3053,22 @@ pre {
   color: var(--accent);
 }
 
+.face-meta .status-chip,
+.reward-chip .status-chip,
+.officer-tuck-meta .status-chip {
+  width: 0.78rem;
+  height: 0.78rem;
+  font-size: 0.62rem;
+  vertical-align: -0.08em;
+  margin: 0 0.04em;
+}
+
+.face-meta .status-chip.influence,
+.reward-chip .status-chip.influence,
+.officer-tuck-meta .status-chip.influence {
+  font-size: 0.68rem;
+}
+
 .options {
   display: flex;
   flex-direction: column;
@@ -2892,9 +3486,26 @@ pre {
 .deck-row.deck-key-resistance .pile-box.draw { --row-tint: #c45c5c; }
 .deck-row.deck-key-pillage .pile-box.draw { --row-tint: #c48a5c; }
 .deck-row.deck-key-mauling .pile-box.draw { --row-tint: #9b5cc4; }
+.deck-row.deck-key-damage .pile-box.draw { --row-tint: #c47a4a; }
 .deck-row.deck-key-hit .pile-box.draw { --row-tint: #c4b05c; }
 .deck-row.deck-key-officer .pile-box.draw { --row-tint: #5c8ec4; }
 .deck-row.deck-key-action .pile-box.draw { --row-tint: #5cac7a; }
+
+.deck-row.deck-row-piles-only {
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  margin-bottom: 0.15rem;
+}
+
+.pile-box.pile-box-clickable {
+  cursor: pointer;
+  box-shadow: 0 0 0 2px rgba(240, 180, 100, 0.75);
+  animation: chip-halo-blink 1.1s ease-in-out infinite;
+}
+
+.deck-row.deck-row-take-active .pile-box.draw {
+  border-color: #e0a050;
+}
 
 .deck-row .pile-box.draw {
   border-color: color-mix(in srgb, var(--row-tint, var(--accent)) 65%, var(--line));

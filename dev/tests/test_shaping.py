@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from sixtyfivekmconvoy.core.actions import _apply_category_hit, resolve_action
+from sixtyfivekmconvoy.core.actions import (
+    _apply_category_hit,
+    resolve_action,
+    why_action_impossible,
+)
 from sixtyfivekmconvoy.core.constants import ActionName
 from sixtyfivekmconvoy.core.engine import GameEngine
 from sixtyfivekmconvoy.core.models import Unit, UnitType
@@ -64,6 +68,34 @@ def test_rest_relief_counts_tired_and_influence_together():
     assert _kinds(engine) == ["rest_relief"]
 
 
+def test_rest_without_tired_or_influence_frustrates():
+    engine = _engine()
+    unit = _seat(engine)[0]
+    unit.actioncard = [17]
+    unit.actiontaken = [None]
+    unit.action_tiring = [False]
+    unit.action_flipped = [False]
+    action = {
+        "action_name": ActionName.REST,
+        "action_modifier": 0,
+        "cost": 0,
+        "name": "Lepo",
+        "troop_type": "A",
+        "zone": "ABCE",
+        "limits": {"I": "ABCE", "P": "ABCE", "L": "ABCE"},
+    }
+
+    assert unit.can_rest() is False
+    why = why_action_impossible(engine, 0, action)
+    assert any("cannot rest" in r for r in why)
+
+    summary = _finish(resolve_action(engine, 0, action, 17))
+    assert "turhautuu" in summary
+    assert unit.under_influence == 1
+    assert unit.tired == 0
+    assert _kinds(engine) == ["frustrated"]
+
+
 def test_retreat_off_a_visible_mauling_target_is_noted():
     engine = _engine()
     _seat(engine)
@@ -110,13 +142,11 @@ def test_hidden_mauling_and_a_move_that_stays_targeted_pay_nothing():
 def test_mauling_penalty_scales_with_damage_drawn():
     engine = _engine()
     unit = _seat(engine)[0]
-    engine.draw_hit_damage = lambda category: 4  # type: ignore[method-assign]
-    _apply_category_hit(engine, unit, 1, "G")
+    _apply_category_hit(engine, unit, 4, "G")
     events = engine.take_shaping_events()
     assert events == [{"kind": "mauling_damage", "player": unit.player.number, "damage": 4}]
 
-    engine.draw_hit_damage = lambda category: 0  # type: ignore[method-assign]
-    _apply_category_hit(engine, engine.convoy.units[1], 1, "G")
+    _apply_category_hit(engine, engine.convoy.units[1], 0, "G")
     assert engine.take_shaping_events() == []
 
 

@@ -11,10 +11,10 @@ from .constants import ActionName
 from .cost import cost_rates_for_display
 from .i18n import troop_label
 
-# Bottom-row symbols (web may restyle these as CSS circles / card backs).
-SYMBOL_TIREDNESS = "🟢"  # tiredness token
-SYMBOL_INFLUENCE = "🟡"  # under-influence token
-SYMBOL_ATROCITY = "⚪"  # atrocity token (white circle; matches unit UI)
+# Bottom-row symbols (web restyles these via STATUS_SYMBOLS / --symbol-*).
+SYMBOL_TIREDNESS = "🟢"  # tiredness token (green circle)
+SYMBOL_INFLUENCE = "🍸"  # under-influence token
+SYMBOL_ATROCITY = "💀"  # atrocity token
 SYMBOL_PLAYING_CARD = "🂠"  # one action card paid
 SYMBOL_OFFICER_DISCARD = "🂠↓"  # this officer card leaves play
 SYMBOL_PASSIVE = "✦"  # always-on officer that changes another action
@@ -92,7 +92,6 @@ def _help_reward_values() -> dict[str, int]:
         return int(getattr(config, name, 0) or 0)
 
     values = {name: amount(name.upper()) for name in (*_CASH_PLACEHOLDERS, *_ATROCITY_PLACEHOLDERS)}
-    values["rest_tiredness"] = amount("REST_TIREDNESS")
     values["service_tiredness"] = amount("SERVICE_TIREDNESS")
     return values
 
@@ -103,8 +102,8 @@ def _english_amount(name: str, value: int) -> str:
         return _money_phrase(n, "en")
     if name in _ATROCITY_PLACEHOLDERS:
         return f"{n} atrocity" if n == 1 else f"{n} atrocities"
-    if name in ("rest_tiredness", "service_tiredness"):
-        return f"{n} tiredness"
+    if name == "service_tiredness":
+        return f"{n} tiring marker" if n == 1 else f"{n} tiring markers"
     return str(n)
 
 
@@ -117,10 +116,6 @@ def _finnish_amount(name: str, value: int) -> str:
             return "1 hirmutekopisteen"
         return f"{n} hirmutekopistettä"
     if name == "service_tiredness":
-        if n == 1:
-            return "1 väsymys"
-        return f"{n} väsymystä"
-    if name == "rest_tiredness":
         if n == 1:
             return "1 väsymysmerkki"
         return f"{n} väsymysmerkkiä"
@@ -266,7 +261,7 @@ def action_reward_bits(action_name: str | None) -> dict[str, Any]:
     """
     Possible cash / atrocity from a successful meaningful resolution.
 
-    Shown in parentheses on the face (e.g. '(+$2)' or '(+$2 +⚪)') because the
+    Shown in parentheses on the face (e.g. '(+$2)' or '(+$2 +💀)') because the
     gain only applies when the action actually pays off (hit, soak, service, …).
     """
     empty = {"cash": 0, "atrocities": 0, "contingent": True, "label": ""}
@@ -318,7 +313,7 @@ def action_cash_bonus(action_name: str | None) -> int:
 
 
 def format_reward_label(cash: int = 0, atrocities: int = 0) -> str:
-    """Parenthetical contingent reward, e.g. '(+$2)', '(+$2 +⚪)', '(+⚪)'."""
+    """Parenthetical contingent reward, e.g. '(+$2)', '(+$2 +💀)', '(+💀)'."""
     bits: list[str] = []
     if cash > 0:
         bits.append(f"+{cash}")
@@ -351,9 +346,9 @@ def format_cost(
     Cost as shown on cards, driven by the CSV cost string.
 
     Token rates are grouped by cards-per-token:
-      1/T+1/U+1/A  →  🂠 🟢🟡⚪
-      1/T+2/U+1/A  →  🂠 🟢⚪ + 🂠🂠 🟡
-      1/T+1/U      →  🂠 🟢🟡
+      1/T+1/U+1/A  →  🂠 🟢🍸💀
+      1/T+2/U+1/A  →  🂠 🟢💀 + 🂠🂠 🍸
+      1/T+1/U      →  🂠 🟢🍸
       0, 1, 4      →  N🂠
     """
     del action_name  # display follows the cost string
@@ -409,8 +404,8 @@ def format_effects(tire: int = 0, intoxicate: int = 0) -> str:
     Side-effect markers (influence does not cascade — always +1 token):
       tires 1  →  → +🟢
       tires n  →  → +n🟢
-      intox 1  →  → 🟡
-      intox n  →  → n🟡
+      intox 1  →  → 🍸
+      intox n  →  → n🍸
     """
     bits: list[str] = []
     if tire:

@@ -22,9 +22,7 @@ SOAK_SABOTAGE_ATROCITIES = 0
 # Action cash incentives (shown on action faces in the UI).
 SERVICE_CASH = 1
 ATTACK_CASH = 2
-# Sober rest removes this many tiredness. A drunk rest clears influence instead.
-REST_TIREDNESS = 2
-# Service removes this many tiredness from one tired neighbour.
+# Service discards this many tiring marker cards from one tired neighbour.
 SERVICE_TIREDNESS = 1
 # Scout and sigint. Pillage reveals pay nothing.
 # False: each amount once per action when at least one card of that type
@@ -53,6 +51,9 @@ CASH_TO_WIN = 25
 # player wins if anyone is at/above CASH_TO_WIN. Same round as a sole
 # promotion win for a different player → tie.
 CASH_WIN_AT_END_OF_ROUND = False
+# Shared promotion-point pool (≤0 disables). When the last token is taken,
+# the player with the most promotion points wins.
+PROMOTION_POOL = 0
 
 # Sell (Myy varusteita) pays CASH_IN_REWARD for the card's printed cost.
 # CASH_IN_CARDS is the count shown in the rules; the printed cost is what play uses.

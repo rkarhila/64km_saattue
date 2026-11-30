@@ -111,10 +111,16 @@ def test_incentive_service_other_player():
     engine, p0, p1, u0, u1, u2 = _setup_custom_game()
     u1.tired = 2
     initial_cash = p0.total_cash
+    choices = u1.tiredness_marker_choices()
+    assert len(choices) == 2
 
     gen = action_mod._resolve_service(engine, u0)
+    req = next(gen)
+    assert (req.payload or {}).get("reason") == "service_marker"
+    assert req.options == [0, 1]
     try:
-        next(gen)
+        gen.send([1])
+        raise AssertionError("expected StopIteration")
     except StopIteration:
         pass
 
@@ -130,8 +136,11 @@ def test_incentive_service_same_player():
     initial_cash = p0.total_cash
 
     gen = action_mod._resolve_service(engine, u0)
+    req = next(gen)
+    assert (req.payload or {}).get("reason") == "service_marker"
     try:
-        next(gen)
+        gen.send([0])
+        raise AssertionError("expected StopIteration")
     except StopIteration:
         pass
 
@@ -143,6 +152,7 @@ def test_incentive_attack_and_destroy_resistance():
     engine, p0, p1, u0, u1, u2 = _setup_custom_game()
     initial_cash = p0.total_cash
     destroy_cash = 5
+    engine.draw_mauling_for_attack = lambda unit: (1, 0, [])  # type: ignore[method-assign]
 
     res_desc = {
         "name": "Test Resistance",
@@ -172,8 +182,10 @@ def test_incentive_attack_and_destroy_resistance():
         cardnumber=0,
     )
     before = list(engine.messages)
+    req = next(gen)
+    assert req.payload.get("reason") == "attack_draw_mauling"
     try:
-        next(gen)
+        gen.send([0])
         summary = ""
     except StopIteration as stop:
         summary = stop.value or ""
@@ -194,6 +206,7 @@ def test_incentive_attack_and_destroy_resistance():
 def test_resistance_hit_cash_when_not_destroyed():
     engine, p0, p1, u0, u1, u2 = _setup_custom_game()
     initial_cash = p0.total_cash
+    engine.draw_mauling_for_attack = lambda unit: (1, 0, [])  # type: ignore[method-assign]
 
     res_desc = {
         "name": "Tanky",
@@ -220,8 +233,10 @@ def test_resistance_hit_cash_when_not_destroyed():
         },
         cardnumber=0,
     )
+    req = next(gen)
+    assert req.payload.get("reason") == "attack_draw_mauling"
     try:
-        next(gen)
+        gen.send([0])
     except StopIteration:
         pass
 

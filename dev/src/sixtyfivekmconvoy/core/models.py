@@ -26,6 +26,8 @@ class Player:
         self.total_cash = 0
         self.round_counters: list[dict] = []
         self.bank_counters: list[dict] = []
+        # Attack cards kept as physical money tokens (damage-deck or mauling).
+        self.money_cards: list[int] = []
         self.promotion_points = 0
         self.action_cards: list[int] = []
         self.action_deck: CardDeck | None = None
@@ -119,6 +121,26 @@ class Player:
             "promotion_points": self.promotion_points,
             "card_count": len(self.action_cards),
         }
+        money_views: list[dict] = []
+        for cid in self.money_cards:
+            view: dict = {"id": cid}
+            desc = None
+            if self.engine is not None:
+                damage_deck = getattr(self.engine, "damage_deck", None)
+                if (
+                    damage_deck is not None
+                    and cid in getattr(damage_deck, "names_and_effects", {})
+                ):
+                    desc = damage_deck.describe(cid)
+                else:
+                    mauling = getattr(self.engine, "mauling_deck", None)
+                    if mauling is not None:
+                        desc = mauling.describe(cid)
+            if isinstance(desc, dict):
+                view.update(desc)
+                view["id"] = cid
+            money_views.append(view)
+        data["money_cards"] = money_views
         if self.action_deck is not None:
             deck_n, discard_n = self.action_deck.get_sizes()
         else:
@@ -137,13 +159,22 @@ class Unit:
         self.player = player
         self.unittype = unittype
         self.carry: list[int] = [0, 0, 0]
-        self.tired = 0
-        self.under_influence = 0
         self.atrocities = 0
-        self.actioncard: list[int] = []
+        # Active this-round action cards. None = slot already discarded (placeholder).
+        self.actioncard: list[int | None] = []
         self.actiontaken: list[int | None] = []
         # Parallel to actiontaken: how the choice resolved (for UI reveal / highlight).
         self.action_resolution: list[dict | None] = []
+        # Parallel to actioncard: increases tiredness (True) when kept as a marker.
+        self.action_tiring: list[bool] = []
+        # Parallel to actioncard: upside-down = under the influence.
+        self.action_flipped: list[bool] = []
+        # Legacy parallel flag (active cards are never tucked; old store is).
+        self.action_tucked: list[bool] = []
+        # Prior-round markers kept only for tiredness / under_influence (never resolved).
+        self.old_actioncard: list[int] = []
+        self.old_action_tiring: list[bool] = []
+        self.old_action_flipped: list[bool] = []
         # Action-card stack indices revealed to all (e.g. Order peek on a neighbour).
         self.revealed_card_indices: set[int] = set()
         self.convoy: Convoy | None = None
@@ -154,14 +185,279 @@ class Unit:
         self.officers: list[OfficerCard] = []
         self.pillage_cards: list[dict] = []
         self.damage_markers: list[dict] = []
+        # Damage-deck T cards held on the unit until Rest or elimination.
+        # Returned to the damage discard (used by mauling) then.
+        self.tiring_damage_cards: list[dict] = []
+
+    @staticmethod
+    def _marker_is_tiring_damage(marker: dict) -> bool:
+        face = marker.get("damage_face", marker.get("damage"))
+        return face == "T" or str(face).upper() == "T"
+
+    def _sync_old_markers(self) -> None:
+        n = len(self.old_actioncard)
+        while len(self.old_action_tiring) < n:
+            self.old_action_tiring.append(False)
+        while len(self.old_action_flipped) < n:
+            self.old_action_flipped.append(False)
+        if len(self.old_action_tiring) > n:
+            self.old_action_tiring = self.old_action_tiring[:n]
+        if len(self.old_action_flipped) > n:
+            self.old_action_flipped = self.old_action_flipped[:n]
+
+    @property
+    def tired(self) -> int:
+        """Tiredness: tiring active/old action cards + attached T damage cards."""
+        self._sync_action_markers()
+        self._sync_old_markers()
+        from_active = sum(
+            1
+            for i, flagged in enumerate(self.action_tiring)
+            if flagged and self.actioncard[i] is not None
+        )
+        from_old = sum(1 for flagged in self.old_action_tiring if flagged)
+        return from_active + from_old + len(self.tiring_damage_cards)
+
+    @tired.setter
+    def tired(self, value: int) -> None:
+        """Compat setter for tests: pad old markers and mark that many as tiring."""
+        want = max(0, int(value))
+        self._sync_action_markers()
+        for i, card_id in enumerate(self.actioncard):
+            if card_id is not None:
+                self.action_tiring[i] = False
+        self.old_actioncard = []
+        self.old_action_tiring = []
+        self.old_action_flipped = []
+        while len(self.old_actioncard) < want:
+            self.old_actioncard.append(0)
+            self.old_action_tiring.append(True)
+            self.old_action_flipped.append(False)
+
+    @property
+    def under_influence(self) -> int:
+        """Influence: flipped active and old action-card markers."""
+        self._sync_action_markers()
+        self._sync_old_markers()
+        from_active = sum(
+            1
+            for i, flipped in enumerate(self.action_flipped)
+            if flipped and self.actioncard[i] is not None
+        )
+        from_old = sum(1 for flipped in self.old_action_flipped if flipped)
+        return from_active + from_old
+
+    @under_influence.setter
+    def under_influence(self, value: int) -> None:
+        """Compat setter for tests: pad old markers and flip that many upside down."""
+        want = max(0, int(value))
+        self._sync_action_markers()
+        for i, card_id in enumerate(self.actioncard):
+            if card_id is not None:
+                self.action_flipped[i] = False
+        self._sync_old_markers()
+        for i in range(len(self.old_action_flipped)):
+            self.old_action_flipped[i] = False
+        while len(self.old_actioncard) < want:
+            self.old_actioncard.append(0)
+            self.old_action_tiring.append(False)
+            self.old_action_flipped.append(False)
+        self._sync_old_markers()
+        for i in range(want):
+            self.old_action_flipped[i] = True
+
+    def _sync_action_markers(self) -> None:
+        n = len(self.actioncard)
+        while len(self.action_tiring) < n:
+            self.action_tiring.append(False)
+        while len(self.action_flipped) < n:
+            self.action_flipped.append(False)
+        while len(self.action_tucked) < n:
+            self.action_tucked.append(False)
+        if len(self.action_tiring) > n:
+            self.action_tiring = self.action_tiring[:n]
+        if len(self.action_flipped) > n:
+            self.action_flipped = self.action_flipped[:n]
+        if len(self.action_tucked) > n:
+            self.action_tucked = self.action_tucked[:n]
+        while len(self.actiontaken) < n:
+            self.actiontaken.append(None)
+        while len(self.action_resolution) < n:
+            self.action_resolution.append(None)
+        self._sync_old_markers()
+
+    def _ensure_attached_count(self, n: int) -> None:
+        """Pad active slots so mid-round mark_tiring/mark_flipped have cards."""
+        while sum(1 for c in self.actioncard if c is not None) < n:
+            self.actioncard.append(0)
+            self.actiontaken.append(0)
+            self.action_resolution.append({"kind": "marker", "name": "marker"})
+            self.action_tiring.append(False)
+            self.action_flipped.append(False)
+            self.action_tucked.append(False)
+
+    def _active_card_indices(self) -> list[int]:
+        return [i for i, c in enumerate(self.actioncard) if c is not None]
+
+    def _clear_active_actions(self, *, keep_ghost: bool = False) -> None:
+        had_acted = any(a is not None for a in self.actiontaken)
+        self.actioncard = []
+        self.action_tiring = []
+        self.action_flipped = []
+        self.action_tucked = []
+        self.revealed_card_indices = set()
+        if keep_ghost and had_acted:
+            self.actiontaken = [0]
+            self.action_resolution = [{"kind": "discarded"}]
+        else:
+            self.actiontaken = []
+            self.action_resolution = []
+
+    def _clear_old_markers(self) -> None:
+        self.old_actioncard = []
+        self.old_action_tiring = []
+        self.old_action_flipped = []
 
     def clear_state(self) -> None:
-        self.actioncard = []
-        self.actiontaken = []
-        self.action_resolution = []
-        self.revealed_card_indices = set()
+        """Full reset of attached actions (used when leaving the convoy, etc.)."""
+        self._clear_active_actions(keep_ghost=False)
+        self._clear_old_markers()
         self.current_action_type = None
         self.defending = None
+
+    def clear_round_flags(self) -> None:
+        """Archive kept markers into old store; clear active stack for next assign."""
+        self.compact_action_slots()
+        self._sync_action_markers()
+        for i, card_id in enumerate(self.actioncard):
+            if card_id is None:
+                continue
+            self.old_actioncard.append(int(card_id))
+            self.old_action_tiring.append(bool(self.action_tiring[i]))
+            self.old_action_flipped.append(bool(self.action_flipped[i]))
+        # Drop Rest/Exit ghosts and every active slot so wave 0 is free next round.
+        self._clear_active_actions(keep_ghost=False)
+        self.current_action_type = None
+        self.defending = None
+
+    def compact_action_slots(self) -> None:
+        """Remove discarded (None) placeholders from the active stack."""
+        self._sync_action_markers()
+        keep = [i for i, c in enumerate(self.actioncard) if c is not None]
+        self.actioncard = [self.actioncard[i] for i in keep]
+        self.actiontaken = [self.actiontaken[i] for i in keep]
+        self.action_resolution = [self.action_resolution[i] for i in keep]
+        self.action_tiring = [self.action_tiring[i] for i in keep]
+        self.action_flipped = [self.action_flipped[i] for i in keep]
+        self.action_tucked = [False for _ in keep]
+        self.revealed_card_indices = {
+            new_i
+            for new_i, old_i in enumerate(keep)
+            if old_i in self.revealed_card_indices
+        }
+
+    def discard_attached_actions(self) -> list[int]:
+        """Send every active and old action card to the player's discard."""
+        self._sync_old_markers()
+        cards = [c for c in self.actioncard if c is not None]
+        cards.extend(self.old_actioncard)
+        deck = self.player.action_deck
+        if deck is not None:
+            for card in cards:
+                deck.discard_card(card)
+        # Keep a ghost "acted" record so same-round convoy order checks still work
+        # after Rest/Exit discard the physical cards.
+        self._clear_active_actions(keep_ghost=True)
+        self._clear_old_markers()
+        return cards
+
+    def _discard_slot(self, index: int) -> int | None:
+        """Discard one attached slot to the pile; leave a None placeholder."""
+        self._sync_action_markers()
+        if index < 0 or index >= len(self.actioncard):
+            return None
+        card_id = self.actioncard[index]
+        if card_id is None:
+            return None
+        deck = self.player.action_deck
+        if deck is not None:
+            deck.discard_card(card_id)
+        self.actioncard[index] = None
+        self.action_tiring[index] = False
+        self.action_flipped[index] = False
+        self.action_tucked[index] = False
+        self.revealed_card_indices.discard(index)
+        return card_id
+
+    def settle_played_card(
+        self,
+        card_id: int,
+        index: int | None = None,
+        *,
+        tiring: bool = False,
+        flipped: bool = False,
+        discard_if_free: bool = True,
+    ) -> str:
+        """Keep the action card as a marker, discard it, or leave it free (Order).
+
+        Returns ``\"kept\"``, ``\"discarded\"``, or ``\"free\"``.
+        """
+        self._sync_action_markers()
+        # Keep if the face asks for it, or the card was already marked mid-resolve
+        # (e.g. pillage loot intoxicated the current action card).
+        already_tiring = False
+        already_flipped = False
+        if (
+            index is not None
+            and 0 <= index < len(self.actioncard)
+            and self.actioncard[index] == card_id
+        ):
+            already_tiring = bool(self.action_tiring[index])
+            already_flipped = bool(self.action_flipped[index])
+        keep = bool(tiring or flipped or already_tiring or already_flipped)
+
+        def _attach_at(idx: int) -> None:
+            if tiring or already_tiring:
+                self.action_tiring[idx] = True
+            if flipped or already_flipped:
+                self.action_flipped[idx] = True
+
+        if keep:
+            if (
+                index is not None
+                and 0 <= index < len(self.actioncard)
+                and self.actioncard[index] == card_id
+            ):
+                _attach_at(index)
+                return "kept"
+            if card_id in self.actioncard:
+                idx = self.actioncard.index(card_id)
+                _attach_at(idx)
+                return "kept"
+            # Ordered / detached card that must stay as a marker on this unit.
+            self.actioncard.append(card_id)
+            self.actiontaken.append(0)
+            self.action_resolution.append(
+                {"kind": "card", "name": "marker", "action_name": None}
+            )
+            self.action_tiring.append(bool(tiring))
+            self.action_flipped.append(bool(flipped))
+            self.action_tucked.append(False)
+            return "kept"
+
+        if (
+            index is not None
+            and 0 <= index < len(self.actioncard)
+            and self.actioncard[index] == card_id
+        ):
+            if discard_if_free:
+                self._discard_slot(index)
+                return "discarded"
+            return "free"
+        if discard_if_free and card_id in self.actioncard:
+            self._discard_slot(self.actioncard.index(card_id))
+            return "discarded"
+        return "free"
 
     def is_defending(self) -> bool:
         return self.current_action_type == "defending"
@@ -234,22 +530,221 @@ class Unit:
     def gain_atrocities(self, atrocity: int) -> None:
         self.atrocities += atrocity
 
-    def tire(self) -> None:
-        self.tired += 1
+    def mark_tiring(self, card_index: int | None = None) -> bool:
+        """Mark an attached action card as tiring. Returns True if a card was marked."""
+        self._sync_action_markers()
+        if card_index is not None and 0 <= card_index < len(self.actioncard):
+            if self.actioncard[card_index] is None:
+                return False
+            if not self.action_tiring[card_index]:
+                self.action_tiring[card_index] = True
+                return True
+            return False
+        for i, card_id in enumerate(self.actioncard):
+            if card_id is not None and not self.action_tiring[i]:
+                self.action_tiring[i] = True
+                return True
+        self._sync_old_markers()
+        for i in range(len(self.old_actioncard)):
+            if not self.old_action_tiring[i]:
+                self.old_action_tiring[i] = True
+                return True
+        # No unmarked card — pad an old marker (status-only).
+        self.old_actioncard.append(0)
+        self.old_action_tiring.append(True)
+        self.old_action_flipped.append(False)
+        return True
+
+    def mark_flipped(self, card_index: int | None = None) -> bool:
+        """Flip an attached action card upside down (under the influence)."""
+        self._sync_action_markers()
+        if card_index is not None and 0 <= card_index < len(self.actioncard):
+            if self.actioncard[card_index] is None:
+                return False
+            if not self.action_flipped[card_index]:
+                self.action_flipped[card_index] = True
+                return True
+            return False
+        for i, card_id in enumerate(self.actioncard):
+            if card_id is not None and not self.action_flipped[i]:
+                self.action_flipped[i] = True
+                return True
+        self._sync_old_markers()
+        for i in range(len(self.old_actioncard)):
+            if not self.old_action_flipped[i]:
+                self.old_action_flipped[i] = True
+                return True
+        self.old_actioncard.append(0)
+        self.old_action_tiring.append(False)
+        self.old_action_flipped.append(True)
+        return True
+
+    def clear_influence(self) -> None:
+        """Unflip all attached cards (sober up) without discarding them."""
+        self._sync_action_markers()
+        for i in range(len(self.action_flipped)):
+            self.action_flipped[i] = False
+        self._sync_old_markers()
+        for i in range(len(self.old_action_flipped)):
+            self.old_action_flipped[i] = False
+
+    def tire(self, card_index: int | None = None) -> None:
+        """Add one tiredness by marking an action card."""
+        self.mark_tiring(card_index)
+
+    def tiring_marker_slots(self) -> list[tuple[int, int]]:
+        """``(stack_index, card_id)`` for each active tiring action-card marker."""
+        self._sync_action_markers()
+        return [
+            (i, card_id)
+            for i, card_id in enumerate(self.actioncard)
+            if card_id is not None and self.action_tiring[i]
+        ]
+
+    def old_tiring_marker_slots(self) -> list[tuple[int, int]]:
+        """``(old_index, card_id)`` for each prior-round tiring marker."""
+        self._sync_old_markers()
+        return [
+            (i, card_id)
+            for i, card_id in enumerate(self.old_actioncard)
+            if self.old_action_tiring[i]
+        ]
+
+    def attach_tiring_damage_card(self, marker: dict) -> None:
+        """Hold a T damage-deck card on this unit until Rest or elimination."""
+        held = dict(marker)
+        held["damage_face"] = "T"
+        held["tiring"] = True
+        held["increases_tiredness"] = True
+        self.tiring_damage_cards.append(held)
+
+    def tiredness_marker_choices(self) -> list[dict]:
+        """Unified tiredness markers for Service: old/active action cards and T damage."""
+        choices: list[dict] = []
+        for idx, card_id in self.old_tiring_marker_slots():
+            choices.append(
+                {
+                    "kind": "old_action",
+                    "index": idx,
+                    "card_id": card_id,
+                    "flipped": bool(self.old_action_flipped[idx]),
+                }
+            )
+        for idx, card_id in self.tiring_marker_slots():
+            choices.append(
+                {
+                    "kind": "action",
+                    "index": idx,
+                    "card_id": card_id,
+                    "flipped": (
+                        idx < len(self.action_flipped)
+                        and bool(self.action_flipped[idx])
+                    ),
+                }
+            )
+        for di, marker in enumerate(self.tiring_damage_cards):
+            choices.append(
+                {
+                    "kind": "damage",
+                    "index": di,
+                    "card_id": marker.get("damage_card_id") or marker.get("id"),
+                    "flipped": False,
+                    "damage_face": "T",
+                }
+            )
+        return choices
+
+    def discard_tiring_at(self, indices: list[int]) -> int:
+        """Discard specific active tiring action-card slots. Returns how many discarded."""
+        self._sync_action_markers()
+        cleared = 0
+        for i in indices:
+            if (
+                0 <= i < len(self.actioncard)
+                and self.actioncard[i] is not None
+                and self.action_tiring[i]
+            ):
+                self._discard_slot(i)
+                cleared += 1
+        return cleared
+
+    def discard_old_tiring_at(self, indices: list[int]) -> int:
+        """Discard specific old-marker tiring slots. Returns how many discarded."""
+        self._sync_old_markers()
+        if not indices:
+            return 0
+        want = set(int(i) for i in indices)
+        deck = self.player.action_deck if self.player is not None else None
+        kept_cards: list[int] = []
+        kept_tiring: list[bool] = []
+        kept_flipped: list[bool] = []
+        cleared = 0
+        for i, card_id in enumerate(self.old_actioncard):
+            if i in want and self.old_action_tiring[i]:
+                if deck is not None:
+                    deck.discard_card(card_id)
+                cleared += 1
+                continue
+            kept_cards.append(card_id)
+            kept_tiring.append(self.old_action_tiring[i])
+            kept_flipped.append(self.old_action_flipped[i])
+        self.old_actioncard = kept_cards
+        self.old_action_tiring = kept_tiring
+        self.old_action_flipped = kept_flipped
+        return cleared
+
+    def discard_tiring_damage_at(self, indices: list[int]) -> int:
+        """Discard specific held T damage cards to the damage discard. Returns count."""
+        if not indices:
+            return 0
+        engine = self.engine
+        want = set(int(i) for i in indices)
+        kept: list[dict] = []
+        cleared = 0
+        for i, marker in enumerate(self.tiring_damage_cards):
+            if i in want:
+                if engine is not None:
+                    engine._discard_tiring_damage_marker(marker)
+                cleared += 1
+            else:
+                kept.append(marker)
+        self.tiring_damage_cards = kept
+        return cleared
+
+    def clear_tiring_damage_cards(self) -> None:
+        """Return every held T damage card to the damage discard."""
+        if self.engine is not None:
+            self.engine.recycle_tiring_damage_markers(self)
+        else:
+            self.tiring_damage_cards = []
+
+    def relieve_tiredness(self, n: int = 1) -> int:
+        """Discard up to ``n`` tiredness markers (old, then active, then T damage)."""
+        want = max(0, int(n))
+        cleared = 0
+        old_slots = self.old_tiring_marker_slots()
+        take_old = [i for i, _ in old_slots[:want]]
+        cleared += self.discard_old_tiring_at(take_old)
+        remaining = want - cleared
+        if remaining > 0:
+            action_slots = self.tiring_marker_slots()
+            take_actions = [i for i, _ in action_slots[:remaining]]
+            cleared += self.discard_tiring_at(take_actions)
+            remaining = want - cleared
+        if remaining > 0:
+            dmg = list(range(min(remaining, len(self.tiring_damage_cards))))
+            cleared += self.discard_tiring_damage_at(dmg)
+        return cleared
 
     def become_frustrated(self) -> None:
         if self.under_influence == 0:
-            self.under_influence = 1
+            self.mark_flipped()
         else:
-            self.tired += 1
+            self.mark_tiring()
 
     def can_rest(self) -> bool:
+        """Rest only when tired or under the influence."""
         return self.tired > 0 or self.under_influence > 0
-
-    def can_rest_with_cards(self) -> bool:
-        from . import config
-
-        return self.under_influence == 0 and self.tired > int(config.REST_TIREDNESS)
 
     def can_overtake(self, modifier: int = 1) -> bool:
         if modifier > 0:
@@ -275,16 +770,9 @@ class Unit:
         return 0
 
     def rest(self) -> None:
-        from . import config
-
-        if self.under_influence > 0:
-            self.under_influence = 0
-        else:
-            self.tired = max(0, self.tired - int(config.REST_TIREDNESS))
-        self.current_action_type = "resting"
-
-    def rest_with_cards(self) -> None:
-        self.tired = 0
+        """Return attached action cards and T damage cards to their discards."""
+        self.discard_attached_actions()
+        self.clear_tiring_damage_cards()
         self.current_action_type = "resting"
 
     def resolve_defend(self, defense_type: str, defense_reward: str | None = None) -> bool:
@@ -352,17 +840,41 @@ class Unit:
             ],
             "defending": self.defending,
             "damage_markers": [dict(marker) for marker in self.damage_markers],
+            "tiring_damage_cards": [dict(marker) for marker in self.tiring_damage_cards],
             "action": self._action_json(playerview),
             "officers": [o.describe() for o in self.officers],
             "zone": self.zone() if self.convoy else None,
         }
 
     def _action_json(self, playerview: Player | None) -> dict:
-        if not self.actioncard:
-            return {"card": None, "face_up": False, "has_card": False, "cards": []}
+        self._sync_action_markers()
+        self._sync_old_markers()
         is_owner = playerview is None or playerview is self.player
         stack: list[dict] = []
-        for i, card_id in enumerate(self.actioncard):
+
+        # Old markers first: tucked strips for tiredness / influence only.
+        for i, card_id in enumerate(self.old_actioncard):
+            tiring = bool(self.old_action_tiring[i])
+            flipped = bool(self.old_action_flipped[i])
+            stack.append(
+                {
+                    "index": i,
+                    "has_card": True,
+                    "face_up": is_owner,
+                    "card": card_id if is_owner else None,
+                    "resolved": True,
+                    "tiring": tiring,
+                    "increases_tiredness": tiring,
+                    "flipped": flipped,
+                    "under_influence": flipped,
+                    "tucked": True,
+                    "marker_kind": "old_action",
+                    "actiontaken": 0,
+                }
+            )
+
+        active = [(i, c) for i, c in enumerate(self.actioncard) if c is not None]
+        for i, card_id in active:
             resolution = None
             if i < len(self.action_resolution) and self.action_resolution[i] is not None:
                 resolution = self.action_resolution[i]
@@ -378,12 +890,20 @@ class Unit:
                 or resolved
                 or i in getattr(self, "revealed_card_indices", set())
             )
+            tiring = i < len(self.action_tiring) and bool(self.action_tiring[i])
+            flipped = i < len(self.action_flipped) and bool(self.action_flipped[i])
             entry: dict = {
                 "index": i,
                 "has_card": True,
                 "face_up": face_up,
                 "card": card_id if face_up else None,
                 "resolved": resolved,
+                "tiring": tiring,
+                "increases_tiredness": tiring,
+                "flipped": flipped,
+                "under_influence": flipped,
+                "tucked": False,
+                "marker_kind": "action",
                 "actiontaken": self.actiontaken[i] if i < len(self.actiontaken) else None,
             }
             if resolved and resolution:
@@ -393,8 +913,12 @@ class Unit:
                 entry["frustrated"] = resolution.get("kind") == "frustrated"
             stack.append(entry)
 
-        top = stack[0]
-        # Compat fields describe the first (bottom) card; UI prefers `cards` stack.
+        if not stack:
+            return {"card": None, "face_up": False, "has_card": False, "cards": []}
+
+        # Compat fields prefer the active card when present; else first old marker.
+        active_entries = [e for e in stack if not e.get("tucked")]
+        top = active_entries[0] if active_entries else stack[0]
         data: dict = {
             "has_card": True,
             "face_up": top["face_up"],
@@ -547,6 +1071,7 @@ class Convoy:
             msg += t("log.unit_removed")
             if self.engine is not None:
                 self.engine.recycle_damage_markers(unit)
+            unit.discard_attached_actions()
             self.units.pop(unit.index())
         else:
             msg += tf("log.unit_capacity", capacity=status)
@@ -563,15 +1088,28 @@ class Convoy:
 
         if category <= 0 or not attack_type:
             return category
+        steps = self._defence_steps(unit, attack_type)
+        if steps <= 0:
+            return category
+        return lower_attack_category(category, steps)
+
+    def damage_after_defence(
+        self, unit: Unit, damage: int, attack_type: str | None
+    ) -> int:
+        """Each matching defence lowers printed damage by 1 (floor 0)."""
+        if damage <= 0 or not attack_type:
+            return damage
+        steps = self._defence_steps(unit, attack_type)
+        return max(0, int(damage) - steps)
+
+    def _defence_steps(self, unit: Unit, attack_type: str) -> int:
         steps = 0
         for u in [unit, *unit.get_neighbours()]:
             if u is not None and u.defending == attack_type:
                 steps += 1
                 u.reward_defending()
                 u.had_defended = True
-        if steps <= 0:
-            return category
-        return lower_attack_category(category, steps)
+        return steps
 
     def move_unit(self, position: int, move: int) -> int:
         new_position = position - move
@@ -683,7 +1221,15 @@ class Resistance:
             self.active = True
             self.status = "active"
 
-    def take_damage(self, damagetype: str, modifier: int | str, player: Player | None = None) -> tuple[int, str]:
+    def take_damage(
+        self,
+        damagetype: str,
+        modifier: int | str,
+        player: Player | None = None,
+        *,
+        mauling_id: int | None = None,
+        skip_marker: bool = False,
+    ) -> tuple[int, str]:
         if isinstance(modifier, int):
             damage = modifier
         elif isinstance(modifier, str):
@@ -702,10 +1248,21 @@ class Resistance:
 
         if damage <= 0:
             self.last_destroy_reward = None
+            if skip_marker:
+                # Damage cards may already be stuck with 0 / T faces.
+                if self.engine is not None:
+                    self.engine.resistance_struck = True
+                return 0, t("log.no_damage")
             return 0, t("log.no_damage")
         if self.engine is not None:
             self.engine.resistance_struck = True
-            self.engine.attach_damage_marker(self, damage)
+            if not skip_marker:
+                self.engine.attach_damage_marker(
+                    self,
+                    damage,
+                    mauling_id=mauling_id,
+                    owner=player.number if player is not None else None,
+                )
         self.durability -= damage
         if self.engine is not None:
             self.engine.round_resistance_damage += damage
@@ -744,7 +1301,7 @@ class Resistance:
 
     def attack(self) -> str:
         """
-        Ambush the convoy. Can be "reorder" or hit category damage.
+        Ambush the convoy. Can be "reorder" or printed flat damage.
         """
         assert self.engine is not None
         self.engine.clear_hit_draws()
@@ -768,18 +1325,19 @@ class Resistance:
                 tf("log.ambush_reorder", name=self.name, how=how, where=where)
             )
 
-        # 2. Normal hit-table ambush
+        # 2. Printed flat damage (no hit decks).
         from .log_text import one_line
 
-        if self.attack_category <= 0:
-            return one_line(tf("log.ambush_none", name=self.name))
-        
-        damage = self.engine.draw_hit_damage(self.attack_category)
+        raw = str(self.ambush_damage or "0").strip()
+        if raw.upper() == "T":
+            damage: int | str = "T"
+        elif raw.isdigit() or (raw.startswith("-") and raw[1:].isdigit()):
+            damage = int(raw)
+        else:
+            damage = int(self.attack_category or 0)
+
         if isinstance(damage, int) and damage <= 0:
-            self.engine.discard_unclaimed_hits()
-            return one_line(
-                tf("log.ambush_zero", name=self.name, category=self.attack_category)
-            )
+            return one_line(tf("log.ambush_none", name=self.name))
 
         from .actions import mauling_target_units, unit_log_label
         try:
@@ -792,7 +1350,6 @@ class Resistance:
                     targets.extend(self.engine.convoy.get_units_in_zone(char))
 
         if not targets:
-            self.engine.discard_unclaimed_hits()
             shown = "T" if damage == "T" else damage
             return one_line(
                 tf(
@@ -819,12 +1376,9 @@ class Resistance:
                 continue
             dmg_msg = self.engine.convoy.apply_damage(int(damage), unit=unit)
             if isinstance(damage, int) and damage > 0 and unit in self.engine.convoy.units:
-                self.engine.attach_damage_marker(
-                    unit, damage, category=self.attack_category
-                )
+                self.engine.attach_damage_marker(unit, damage)
             msgs.append(dmg_msg)
 
-        self.engine.discard_unclaimed_hits()
         how = tf("log.ambush_how", how=self.ambush_attack) if self.ambush_attack else ""
         return one_line(
             tf("log.ambush_hit", name=self.name, how=how, hits=", ".join(msgs))
@@ -838,12 +1392,20 @@ class Resistance:
 
         face_up = bool(config.PILLAGE_QUEUE_FACE_UP)
         names: list[str] = []
+        views: list[dict] = []
         for _ in range(self.loot):
             if not self.engine.pillage_deck.deck:
                 break
             card_id = self.engine.pillage_deck.get_card()
             self.engine.pillage_queue.put_card(card_id, visible=face_up)
-            names.append(self.engine.pillage_deck.get_name(card_id) or str(card_id))
+            name = self.engine.pillage_deck.get_name(card_id) or str(card_id)
+            names.append(name)
+            desc = self.engine.pillage_deck.describe(card_id)
+            view = dict(desc) if isinstance(desc, dict) else {"name": name}
+            view["id"] = card_id
+            view["visible"] = face_up
+            views.append(view)
+        self.engine.last_loot_cards = views
         return names
 
     def _ambush_target_label(self) -> str:

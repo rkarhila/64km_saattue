@@ -292,11 +292,14 @@ def test_action_help_covers_every_printed_action():
     service = action_help_for("service", "Huolla")
     assert "{service_cash}" not in service["finnish_explanation"]
     assert "{service_tiredness}" not in service["finnish_explanation"]
-    assert "1 väsymys" in service["finnish_explanation"]
+    assert "1 väsymysmerkki" in service["finnish_explanation"]
     assert "1 $" in service["finnish_explanation"]
     rest = action_help_for("rest", "Lepää")
-    assert "{rest_tiredness}" not in rest["english_explanation"]
-    assert "2 tiredness" in rest["english_explanation"]
+    assert "tired or under the influence" in rest["english_explanation"]
+    assert "väsynyt tai humalassa" in rest["finnish_explanation"]
+    assert "frustrated" in rest["english_explanation"]
+    assert "turhautuu" in rest["finnish_explanation"]
+    assert "tiring marker" in service["english_explanation"]
     renamed = action_help_for("rest", "Uusi: Lepää")
     assert renamed["finnish_title"] == "Lepää"
 
@@ -488,3 +491,43 @@ def test_seeded_random_episode_terminates():
     assert ranking is not None
     assert len(ranking) == 3
     assert engine.stats.rounds >= 0
+
+
+def test_bookkeeping_archives_markers_so_next_round_resolves():
+    """Kept markers leave the active stack; the next assigned card is wave 0."""
+    players = [Player(i) for i in range(2)]
+    convoy = Convoy(players)
+    unit = convoy.units[0]
+    unit.actioncard = [5]
+    unit.actiontaken = [0]
+    unit.action_resolution = [{"kind": "card", "name": "Hyökkää"}]
+    unit.action_tiring = [True]
+    unit.action_flipped = [True]
+    unit.action_tucked = [False]
+
+    unit.clear_round_flags()
+
+    assert unit.actioncard == []
+    assert unit.actiontaken == []
+    assert unit.action_resolution == []
+    assert unit.old_actioncard == [5]
+    assert unit.old_action_tiring == [True]
+    assert unit.old_action_flipped == [True]
+    assert unit.tired == 1
+    assert unit.under_influence == 1
+
+    # Next round's assign appends onto the empty active stack.
+    unit.actioncard.append(9)
+    unit.actiontaken.append(None)
+    unit.action_resolution.append(None)
+    unit.action_tiring.append(False)
+    unit.action_flipped.append(False)
+    unit.action_tucked.append(False)
+
+    assert unit.actioncard[0] == 9
+    assert unit.actiontaken[0] is None
+    action = unit._action_json(unit.player)
+    tucked = [c for c in action["cards"] if c.get("tucked")]
+    active = [c for c in action["cards"] if not c.get("tucked")]
+    assert len(tucked) == 1 and tucked[0]["card"] == 5
+    assert len(active) == 1 and active[0]["card"] == 9

@@ -10,7 +10,8 @@ from sixtyfivekmconvoy.core.cards import (
     OFFICER_CATALOG,
     PILLAGE_CATALOG,
     RESISTANCE_CATALOG,
-    load_hit_decks,
+    load_damage_catalog,
+    load_hit_data,
     parse_hit_face,
     select_resistance_deck,
 )
@@ -81,16 +82,15 @@ def test_empty_threes_pile_is_changed_into_fives_and_tens():
     assert len(engine.hit_decks[3].discard) == 5
 
 
-def test_draw_from_empty_ones_pile_changes_markers_first():
+def test_draw_money_mints_abstract_chips():
+    """Cash chips no longer come from hit/money decks."""
     engine = GameEngine()
     engine.reset(num_players=2, seed=5)
-    player = engine.players[0]
-    held = _hold_all(engine, 1, player)
-    player.bank_counters = held[:5]
-    drawn = engine.draw_money(1)
-    assert [c["value"] for c in drawn] == [1]
-    assert any(c["value"] == 5 for c in player.bank_counters)
-    assert len(engine.hit_decks[1].deck) + len(engine.hit_decks[1].discard) == 4
+    ones_before = len(engine.hit_decks[1].deck)
+    drawn = engine.draw_money(4)
+    assert sorted(c["value"] for c in drawn) == [1, 3]
+    assert all(c["id"] is None for c in drawn)
+    assert len(engine.hit_decks[1].deck) == ones_before
 
 
 def test_destroyed_unit_and_resistance_recycle_damage_cards():
@@ -149,13 +149,77 @@ def test_cash_reward_draws_counters_then_banks_them():
     assert player.total_cash == 4
     assert sorted(c["value"] for c in player.round_counters) == [1, 3]
     assert player.bank_counters == []
-    assert len(engine.hit_decks[1].deck) == ones - 1
-    assert len(engine.hit_decks[3].deck) == threes - 1
+    assert all(c["id"] is None for c in player.round_counters)
+    assert len(engine.hit_decks[1].deck) == ones
+    assert len(engine.hit_decks[3].deck) == threes
     player.bank_round_cash()
     assert player.round_counters == []
     assert player.this_round_cash == 0
     assert player.total_cash == 4
     assert sorted(c["value"] for c in player.bank_counters) == [1, 3]
+
+
+def test_attack_draws_mauling_and_keeps_card():
+    """Infantry keeps 1; panzer high of 2; logistics low of 2."""
+    from sixtyfivekmconvoy.core.models import Unit, UnitType
+
+    engine = GameEngine()
+    engine.reset(num_players=2, seed=21)
+    _seat_units(engine)
+    player = engine.players[0]
+
+    # Force known damages onto the top of the mauling deck.
+    class _Fake:
+        def __init__(self, dmg):
+            self._dmg = dmg
+
+        def attack_damage(self):
+            return self._dmg
+
+        def attack_damage_rank(self):
+            return -1 if self._dmg == "T" else int(self._dmg)
+
+    deck = engine.mauling_deck
+    # Use real card ids from the deck; stub attack_damage via names_and_effects.
+    ids = list(deck.deck[:4])
+    damages = {ids[0]: 1, ids[1]: 3, ids[2]: 2, ids[3]: 0}
+    for cid, dmg in damages.items():
+        deck.names_and_effects[cid] = _Fake(dmg)
+    deck.deck = ids + deck.deck[4:]
+
+    infantry = Unit(player, UnitType.INFANTRY)
+    infantry.player = player
+    before = len(deck.deck)
+    dmg, kept, views = engine.draw_mauling_for_attack(infantry)
+    assert dmg == 1 and kept == ids[0]
+    assert kept not in player.money_cards  # claimed after confirm
+    assert kept not in deck.deck and kept not in deck.discard
+    assert len(deck.deck) == before - 1
+    assert len(views) == 1 and views[0]["kept"] is True
+    engine.claim_attack_mauling(player, kept)
+    assert kept in player.money_cards
+
+    panzer = Unit(player, UnitType.PANZER)
+    panzer.player = player
+    dmg, kept, views = engine.draw_mauling_for_attack(panzer)
+    assert dmg == 3 and kept == ids[1]
+    assert ids[2] in deck.discard  # lower of the two discarded
+    assert sum(1 for v in views if v["kept"]) == 1
+    engine.claim_attack_mauling(player, kept)
+
+    logistics = Unit(player, UnitType.LOGISTICS)
+    logistics.player = player
+    # Next two: ids[3]=0 and whatever follows — put a known pair on top.
+    top_a, top_b = 9001, 9002
+    deck.names_and_effects[top_a] = _Fake(1)
+    deck.names_and_effects[top_b] = _Fake(4)
+    deck.deck = [top_a, top_b] + deck.deck
+    dmg, kept, views = engine.draw_mauling_for_attack(logistics)
+    assert dmg == 1 and kept == top_a
+    assert top_b in deck.discard
+    assert views[0]["kept"] is True and views[1]["kept"] is False
+    engine.claim_attack_mauling(player, kept)
+    assert top_a in player.money_cards
 
 
 def test_catalogs_nonempty():
@@ -191,33 +255,137 @@ def test_parse_hit_face_accepts_zero_and_T():
     assert parse_hit_face("2") == 2
 
 
-def test_minimal_hit_deck_allows_zero_and_T(monkeypatch):
+def test_minimal_hit_deck_is_unified_damage_deck(monkeypatch):
     from sixtyfivekmconvoy.boot import version_dir
 
     monkeypatch.setenv("CONVOY_CARDS", str(version_dir("minimal") / "cards"))
-    decks = load_hit_decks()
-    assert all(len(deck) == 36 for deck in decks.values())
-    faces_1 = {card.damage for card in decks[1].values()}
-    faces_3 = {card.damage for card in decks[3].values()}
-    faces_5 = {card.damage for card in decks[5].values()}
-    assert 0 in faces_1 and "T" in faces_1
-    assert 0 in faces_3 and "T" in faces_3
-    assert "T" in faces_5
+    data = load_hit_data()
+    assert data["mode"] == "unified"
+    catalog = load_damage_catalog()
+    assert len(catalog) >= 24
+    faces = {card.damage for card in catalog.values()}
+    assert "T" in faces and 1 in faces
+    mins = {card.min_players for card in catalog.values()}
+    assert 2 in mins
+    for n in (2, 3, 4, 5):
+        usable = [c for c in catalog.values() if c.min_players <= n]
+        assert usable
+        assert all(c.cash == 1 for c in usable)
 
 
-def test_hit_T_tires_unit_and_skips_resistance(monkeypatch):
+def test_tiring_damage_card_stays_until_rest():
+    """Mauling T cards stick as tiredness markers and return on Rest."""
+    from sixtyfivekmconvoy.core.actions import _apply_mauling_damage_cards
+    from sixtyfivekmconvoy.core.models import Unit, UnitType
+    from sixtyfivekmconvoy.core import cards as cards_mod
+    from sixtyfivekmconvoy.core import engine as engine_mod
+
+    fake = {
+        101: cards_mod.HitCard(id=101, damage=1, cash=1, min_players=2),
+        104: cards_mod.HitCard(id=104, damage="T", cash=1, min_players=2),
+    }
+    old_catalog = cards_mod.DAMAGE_CATALOG
+    old_mode = cards_mod.HIT_DECK_MODE
+    old_eng = engine_mod.DAMAGE_CATALOG
+    try:
+        cards_mod.DAMAGE_CATALOG = fake
+        cards_mod.HIT_DECK_MODE = "unified"
+        engine_mod.DAMAGE_CATALOG = fake
+        engine = GameEngine()
+        engine.reset(num_players=2, seed=7)
+        unit = Unit(engine.players[0], UnitType.INFANTRY)
+        unit.convoy = engine.convoy
+        unit.engine = engine
+        engine.convoy.units = [unit]
+        engine.damage_deck.deck = [101, 104]
+        engine.damage_deck.discard = []
+
+        _apply_mauling_damage_cards(engine, unit, [104], "G")
+        assert unit.tired == 1
+        assert len(unit.tiring_damage_cards) == 1
+        assert unit.tiring_damage_cards[0].get("damage_face") == "T"
+        assert 104 not in engine.damage_deck.discard
+
+        unit.rest()
+        assert unit.tired == 0
+        assert unit.tiring_damage_cards == []
+        assert 104 in engine.damage_deck.discard
+    finally:
+        cards_mod.DAMAGE_CATALOG = old_catalog
+        cards_mod.HIT_DECK_MODE = old_mode
+        engine_mod.DAMAGE_CATALOG = old_eng
+
+
+def test_damage_deck_attack_assign_and_filter():
+    """Panzer 3→2+1$, infantry 2→1+1$, logistics 1 dmg; filter by players."""
+    from sixtyfivekmconvoy.core.models import Unit, UnitType
+    from sixtyfivekmconvoy.core import cards as cards_mod
+
+    # Inject a tiny unified catalog without reloading the whole package.
+    fake = {
+        101: cards_mod.HitCard(id=101, damage=1, cash=1, min_players=2),
+        102: cards_mod.HitCard(id=102, damage=2, cash=1, min_players=2),
+        103: cards_mod.HitCard(id=103, damage=0, cash=1, min_players=2),
+        104: cards_mod.HitCard(id=104, damage="T", cash=1, min_players=2),
+        105: cards_mod.HitCard(id=105, damage=3, cash=1, min_players=4),
+    }
+    old_catalog = cards_mod.DAMAGE_CATALOG
+    old_mode = cards_mod.HIT_DECK_MODE
+    try:
+        cards_mod.DAMAGE_CATALOG = fake
+        cards_mod.HIT_DECK_MODE = "unified"
+        from sixtyfivekmconvoy.core import engine as engine_mod
+
+        engine_mod.DAMAGE_CATALOG = fake
+
+        engine = GameEngine()
+        engine.reset(num_players=2, seed=7)
+        assert engine.uses_damage_deck()
+        assert 105 not in engine.damage_deck.deck
+        assert set(engine.damage_deck.deck) | set(engine.damage_deck.discard) <= {
+            101,
+            102,
+            103,
+            104,
+        }
+
+        player = engine.players[0]
+        engine.damage_deck.deck = [101, 102, 103, 104]
+        engine.damage_deck.discard = []
+
+        panzer = Unit(player, UnitType.PANZER)
+        draw_n, money_n, damage_n = engine.attack_draw_plan(panzer)
+        assert (draw_n, money_n, damage_n) == (3, 1, 2)
+        drawn = engine.draw_damage_for_attack(3)
+        assert drawn == [101, 102, 103]
+        engine.claim_damage_as_money(player, 101)
+        assert 101 in player.money_cards
+        assert player.total_cash >= 1
+
+        infantry = Unit(player, UnitType.INFANTRY)
+        assert engine.attack_draw_plan(infantry) == (2, 1, 1)
+        logistics = Unit(player, UnitType.LOGISTICS)
+        assert engine.attack_draw_plan(logistics) == (1, 0, 1)
+    finally:
+        cards_mod.DAMAGE_CATALOG = old_catalog
+        cards_mod.HIT_DECK_MODE = old_mode
+        from sixtyfivekmconvoy.core import engine as engine_mod
+
+        engine_mod.DAMAGE_CATALOG = old_catalog
+
+
+def test_printed_hit_applies_flat_damage():
+    """Mauling hits use printed damage; no hit-deck draw."""
     engine = GameEngine()
     engine.reset(num_players=2, seed=3)
     _seat_units(engine)
     unit = engine.convoy.units[0]
-    before = unit.tired
     carry_before = list(unit.carry)
-    engine.draw_hit_damage = lambda category: "T"  # type: ignore[method-assign]
-    msg = _apply_category_hit(engine, unit, 3, "G")
-    assert unit.tired == before + 1
-    assert unit.carry == carry_before
-    assert unit.damage_markers == []
-    assert "väsy" in msg.lower() or "tired" in msg.lower()
+    hit_before = len(engine.hit_decks[3].deck)
+    msg = _apply_category_hit(engine, unit, 2, "G")
+    assert len(engine.hit_decks[3].deck) == hit_before
+    assert len(unit.carry) == len(carry_before) - 2 or unit not in engine.convoy.units
+    assert "saa 2 vahinkoa" in msg
 
     resistance = engine.resistance
     durability = resistance.durability
@@ -346,7 +514,7 @@ def test_resistance_attack_zero_does_not_damage_convoy():
     assert list(front.carry) == carry_before
 
 
-def test_resistance_attack_uses_hit_category():
+def test_resistance_attack_uses_printed_damage():
     from sixtyfivekmconvoy.core.models import Resistance
 
     engine = GameEngine()
@@ -360,7 +528,7 @@ def test_resistance_attack_uses_hit_category():
         {
             "name": "Ambush",
             "effect": {
-                "attack": 3,  # category 3 deck → damage 1–2
+                "attack": 2,  # printed flat damage
                 "target": "A1",
                 "loot": 1,
                 "durability": 1,
@@ -372,13 +540,13 @@ def test_resistance_attack_uses_hit_category():
     msg = res.attack()
     assert "hyökkää" in msg
     assert "ei hyökkää" not in msg
-    assert len(engine.hit_decks[3].deck) == hit_before - 1
+    assert len(engine.hit_decks[3].deck) == hit_before  # no hit-deck draw
     assert front.damage_markers
-    assert front.damage_markers[-1]["id"] is not None
-    assert engine.hit_decks[3].discard == []
+    assert front.damage_markers[-1]["id"] is None
+    assert front.damage_markers[-1]["damage"] == 2
     lost = carry_before - len(front.carry)
-    assert lost in (1, 2)
-    assert f"saa {lost} vahinkoa" in msg
+    assert lost == 2
+    assert "saa 2 vahinkoa" in msg
 
 
 def test_mauling_catalog_hit_and_discard_modes():
@@ -490,7 +658,7 @@ def test_mauling_target_first_last_type_and_atrocity():
     assert mauling_target_units(convoy, "first:P") == []
 
 
-def test_mauling_hit_category_draws_hit_table():
+def test_mauling_hit_uses_printed_big_damage():
     from sixtyfivekmconvoy.core.actions import resolve_mauling
 
     engine = GameEngine()
@@ -507,6 +675,7 @@ def test_mauling_hit_category_draws_hit_table():
             "effect": {
                 "target": "B1",
                 "hit_category": 10,
+                "big_damage": 2,
                 "discard": 0,
                 "fail_hit_category": 0,
                 "attack_type": "G",
@@ -519,18 +688,17 @@ def test_mauling_hit_category_draws_hit_table():
     except StopIteration as stop:
         msg = stop.value
 
-    assert len(engine.hit_decks[10].deck) == hit_before - 1
-    assert len(engine.hit_draws) == 1
-    assert engine.hit_draws[0]["category"] == 10
+    assert len(engine.hit_decks[10].deck) == hit_before  # no hit-deck draw
+    assert "saa 2 vahinkoa" in msg
     from sixtyfivekmconvoy.core.view import player_view
 
     view = player_view(engine, engine.players[0])
     if unit in engine.convoy.units:
         assert unit.index() in view["struck_units"]
-        dealt = engine.hit_draws[0]["damage"]
-        if dealt > 0:
-            assert unit.damage_markers[-1]["damage"] == dealt
-            assert unit.damage_markers[-1]["category"] == 10
+        assert unit.damage_markers[-1]["damage"] == 2
+        assert unit.damage_markers[-1]["id"] is None
+    else:
+        assert carry_before <= 2
     engine.resistance.durability = 3
     engine.resistance.take_damage("I", "=1", player=engine.players[0])
     assert engine.resistance_struck is True
@@ -607,8 +775,9 @@ def test_mauling_fail_hit_when_cannot_discard():
             "effect": {
                 "target": "A1",
                 "hit_category": 0,
+                "big_damage": 0,
                 "discard": 1,
-                "fail_hit_category": 3,
+                "fail_hit_category": 2,
                 "attack_type": "G",
             },
         },
@@ -620,9 +789,9 @@ def test_mauling_fail_hit_when_cannot_discard():
         msg = stop.value
 
     assert "ei voi hylätä" in msg
-    assert len(engine.hit_decks[3].deck) == hit_before - 1
+    assert len(engine.hit_decks[3].deck) == hit_before  # flat fail damage
     lost = carry_before - len(unit.carry)
-    assert lost in (1, 2)
+    assert lost == 2
     assert unit in engine.convoy.units or lost == carry_before
 
 
@@ -772,12 +941,13 @@ def test_surprise_ambush_waits_for_the_reveal_and_reorder_does_not():
     assert len(engine.hit_decks[3].deck) == hits_before
     assert not any("Tiedetty" in line for line in lines)
 
-    engine.resistance_deck.names_and_effects[913] = card(913, "Yllätys", "3")
-    stopping = card(914, "Seis", "3")
+    engine.resistance_deck.names_and_effects[913] = card(913, "Yllätys", "2")
+    stopping = card(914, "Seis", "2")
     stopping.effect["durability"] = 1
     engine.resistance_deck.names_and_effects[914] = stopping
     engine.resistance_queue.cards_and_visibilities = [[913, False], [914, True]]
     lines = engine._sync_resistance_front()
     assert engine.resistance.name == "Seis"
-    assert len(engine.hit_decks[3].deck) == hits_before - 1
+    # Ambush deals printed damage; hit decks are unused.
+    assert len(engine.hit_decks[3].deck) == hits_before
     assert any("Yllätys" in line for line in lines)

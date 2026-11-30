@@ -45,11 +45,17 @@ def player_view(
     log_tail: int | None = None,
 ) -> dict[str, Any]:
     # Horizontal UI rows: discard | deck | queue (front = rightmost).
-    table_decks = [
-        _deck_row("resistance", engine.resistance_deck, engine.resistance_queue),
-        _deck_row("pillage", engine.pillage_deck, engine.pillage_queue),
-        _deck_row("mauling", engine.mauling_deck, engine.mauling_queue),
-    ]
+    # Damage/money pile sits on top of the queue block when in use.
+    table_decks: list[dict[str, Any]] = []
+    if getattr(engine, "uses_damage_deck", lambda: False)():
+        table_decks.append(_deck_row("damage", engine.damage_deck, None))
+    table_decks.extend(
+        [
+            _deck_row("resistance", engine.resistance_deck, engine.resistance_queue),
+            _deck_row("pillage", engine.pillage_deck, engine.pillage_queue),
+            _deck_row("mauling", engine.mauling_deck, engine.mauling_queue),
+        ]
+    )
     if config.USE_OFFICER_QUEUE:
         table_decks.append(
             _deck_row("officer", engine.officer_deck, engine.officer_queue)
@@ -70,6 +76,7 @@ def player_view(
             "pillage": engine.pillage_deck.to_json(),
             "mauling": engine.mauling_deck.to_json(),
             "officer": engine.officer_deck.to_json(),
+            "damage": engine.damage_deck.to_json(),
         },
         "queues": {
             "resistance": engine.resistance_queue.to_arr(),
@@ -83,11 +90,14 @@ def player_view(
         "convoy": engine.convoy.to_json(playerview=player),
         "players": [p.to_json(playerview=player) for p in engine.players],
         "decks": deck_state,
+        # Legacy category piles (empty when using the unified damage deck).
         "hit_decks": [
             {
                 "category": category,
                 "label": t(f"deck.hit_{category}"),
-                "deck": len(engine.hit_decks[category].deck),
+                "deck": len(engine.hit_decks[category].deck)
+                if category in engine.hit_decks
+                else 0,
                 "drawn": [
                     dict(card)
                     for card in engine.hit_draws
@@ -112,6 +122,10 @@ def player_view(
         ),
         "promotions_to_win": int(config.PROMOTION_POINTS_TO_WIN),
         "cash_to_win": int(config.CASH_TO_WIN),
+        "promotion_pool": int(getattr(engine, "promotion_pool_size", 0) or 0),
+        "promotion_pool_remaining": int(
+            getattr(engine, "promotion_pool_remaining", 0) or 0
+        ),
         "cash_win_at_end_of_round": bool(
             getattr(config, "CASH_WIN_AT_END_OF_ROUND", False)
         ),

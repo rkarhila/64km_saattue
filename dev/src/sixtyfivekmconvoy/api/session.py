@@ -181,10 +181,31 @@ class GameSession:
 
         from sixtyfivekmconvoy.core import config as game_config
 
+        # Rich pause content (mauling / loot / scout pick) is visible to every seat.
+        info_reveal = None
+        raw_pending = pending if synthetic is None else None
+        if (
+            raw_pending is not None
+            and raw_pending.choicetype == ChoiceType.LOG_PAUSE
+            and isinstance(raw_pending.payload, dict)
+            and raw_pending.payload.get("reason")
+            in (
+                "mauling_pause",
+                "resistance_loot",
+                "scout_selected",
+                "reveal_pause",
+            )
+        ):
+            info_reveal = {
+                "description": raw_pending.description,
+                **dict(raw_pending.payload),
+            }
+
         return {
             "game_id": self.game_id,
             "state": view,
             "pending": pending_json,
+            "info_reveal": info_reveal,
             "legal_actions": legal,
             "hand_cards": hand_cards,
             "placed_cards": placed,
@@ -269,29 +290,25 @@ class GameSession:
                 catalog[str(cid)] = describe_action_card(cid)
         return catalog
 
+    def _assign_unit_payload(self, unit) -> dict[str, Any]:
+        return {
+            "index": unit.index(),
+            "unit_type": unit.type_to_str[unit.unittype],
+            "unit_type_label": unit_type_label(unit.unittype),
+            "zone": unit.zone(),
+            "place": unit.index(),
+        }
+
     def _assign_units_for_pending(self, pending, player_id: str) -> list[dict[str, Any]]:
         if pending.choicetype != ChoiceType.CHOOSE_CARD:
             return []
         target = (pending.payload or {}).get("assign_unit")
         if isinstance(target, dict) and "index" in target:
-            player = self.engine._player_by_id(player_id)
-            waiting = [
-                u
-                for u in self.engine.convoy.units
-                if u.player is player and not u.actioncard
-            ]
+            # Remaining units for this assign pass (round 2+ still hold tucked cards).
+            waiting = self._waiting_assign_units(player_id)
             if not waiting:
                 return [target]
-            return [
-                {
-                    "index": u.index(),
-                    "unit_type": u.type_to_str[u.unittype],
-                    "unit_type_label": unit_type_label(u.unittype),
-                    "zone": u.zone(),
-                    "place": u.index(),
-                }
-                for u in waiting
-            ]
+            return [self._assign_unit_payload(u) for u in waiting]
         player = self.engine._player_by_id(player_id)
         units = [u for u in self.engine.convoy.units if u.player is player]
         if pending.num_choices != len(units) or pending.num_choices < 1:
@@ -562,12 +579,20 @@ class GameSession:
         return None
 
     def _waiting_assign_units(self, player_id: str) -> list[Any]:
+        """Units still waiting for a card in the current assign pass.
+
+        Round 1 units have empty ``actioncard``; later rounds keep tucked
+        markers, so remaining work is everything from the current target
+        onward in convoy order for this player.
+        """
         player = self.engine._player_by_id(player_id)
-        return [
-            unit
-            for unit in self.engine.convoy.units
-            if unit.player is player and not unit.actioncard
-        ]
+        units = [unit for unit in self.engine.convoy.units if unit.player is player]
+        pending = self.engine.pending_choice()
+        target = (pending.payload or {}).get("assign_unit") if pending else None
+        if isinstance(target, dict) and "index" in target:
+            start = int(target["index"])
+            return [unit for unit in units if unit.index() >= start]
+        return [unit for unit in units if not unit.actioncard]
 
     def _apply_assign_batch(self, player_id: str, cards: list[int]) -> dict[str, Any]:
         """Place one hand card on each waiting unit, front to back, in one click."""

@@ -452,11 +452,10 @@ class MaulingCard:
     """
     Mauling effect fields (CSV):
 
-      hit_category      — 1, 3, 5, or 10: draw that category's damage deck (0 = none)
-      discard           — force this many action-card discards from the target unit's
-                          player (0 = none)
-      fail_hit_category — if discard > 0 and the player cannot discard that many,
-                          draw hit-table damage with this category instead (0 = none)
+      hit_category      — legacy enemy-hit category (1/3/5/10); also fallback damage
+      big_damage        — printed damage when a player draws this card to attack
+      discard           — force this many action-card discards from the target
+      fail_hit_category — if discard > 0 and the player cannot pay, apply this damage
       attack_type       — A air / G ground / S sabotage (see AttackType)
       atrocity_threshold— reserved for atrocity rules
       target            — see grammar below
@@ -465,9 +464,7 @@ class MaulingCard:
       A|B|C|E                 all units in that zone
       A1|B-1|E2               relative unit in zone (1 = frontmost in zone)
       first:P|last:I|…        first/last unit of type in convoy order
-                              TYPE ∈ P|I|L|panzer|infantry|logistics
-      first:atrocity          frontmost among units with the most atrocities
-      last:atrocity           rearmost among units with the most atrocities
+      first:atrocity|last:atrocity
 
     Modes:
       Pure hit:     hit_category=N, discard=0
@@ -482,10 +479,29 @@ class MaulingCard:
 
     def describe(self) -> dict:
         return {
+            "id": self.id,
             "name": self.name,
             "effect": self.effect,
             "formations": self.formations,
         }
+
+    def attack_damage(self) -> int | str:
+        """Damage dealt when this card is drawn for a player attack.
+
+        Returns a non-negative int, or ``\"T\"`` (tiredness / no HP damage).
+        """
+        effect = self.effect or {}
+        if "big_damage" in effect:
+            raw = effect.get("big_damage")
+            if isinstance(raw, str) and raw.strip().upper() == "T":
+                return "T"
+            return int(raw or 0)
+        return int(effect.get("hit_category") or 0)
+
+    def attack_damage_rank(self) -> int:
+        """Sort key for panzer (high) / logistics (low) attack draws."""
+        dmg = self.attack_damage()
+        return -1 if dmg == "T" else int(dmg)
 
 
 @dataclass
@@ -516,21 +532,78 @@ def parse_hit_face(raw: str) -> int | str:
     return value
 
 
+def parse_mauling_draw_mode(raw: str | int | None) -> str:
+    """
+    How a mauling card draws from the damage deck when it hits.
+
+    Together (sum faces): ``1``, ``2``, ``3``.
+    Pick one: ``2L`` lesser of two, ``2H`` better of two, ``3H`` better of three.
+    Also ``T`` tire, ``0`` none.
+    """
+    if raw is None:
+        return "0"
+    text = str(raw).strip().upper().replace(" ", "")
+    if not text:
+        return "0"
+    aliases = {
+        "T": "T",
+        "0": "0",
+        "1": "1",
+        "1C": "1",
+        "2": "2",
+        "2S": "2",
+        "2SUM": "2",
+        "2H": "2H",
+        "H2": "2H",
+        "2MAX": "2H",
+        "2+": "2H",
+        "2L": "2L",
+        "L2": "2L",
+        "2MIN": "2L",
+        "2-": "2L",
+        "3": "3",
+        "3S": "3",
+        "3SUM": "3",
+        "3H": "3H",
+        "H3": "3H",
+        "3MAX": "3H",
+        "3+": "3H",
+    }
+    if text in aliases:
+        return aliases[text]
+    raise ValueError(
+        f"mauling damage draw must be 1, 2, 3, 2L, 2H, 3H, T, or 0; got {raw!r}"
+    )
+
+
+def mauling_draw_count(mode: str) -> int:
+    """How many damage cards this mauling mode draws."""
+    return {"1": 1, "2": 2, "2L": 2, "2H": 2, "3": 3, "3H": 3}.get(mode, 0)
+
+
+def mauling_draw_is_sum(mode: str) -> bool:
+    """True when all drawn faces are added together."""
+    return mode in ("1", "2", "3")
+
+
 @dataclass
 class HitCard:
     """
-    One card in a single attack-category deck.
+    Damage / money card.
 
-    The face is the damage for that category (``0+`` or ``T`` for tiredness).
-    The reverse is a money counter of ``cash`` dollars, which is the category
-    itself: 1, 3, 5, or 10. ``T`` tires a unit on mauling/ambush hits and has
-    no effect on resistance durability.
+    Unified deck (``damage``, ``min_num_players``): one shared pile. Face is
+    printed damage (``0+`` or ``T``); ``cash`` is the money-token value when
+    a player keeps the card after an attack.
+
+    Legacy decks (``damage_1``…): one pile per attack category; ``cash`` equals
+    the category (1 / 3 / 5 / 10).
     """
 
     id: int
-    category: int
     damage: int | str
     cash: int
+    category: int = 0
+    min_players: int = 2
 
     def describe(self) -> dict:
         return {
@@ -538,7 +611,12 @@ class HitCard:
             "category": self.category,
             "damage": self.damage,
             "cash": self.cash,
+            "min_players": self.min_players,
         }
+
+    def damage_value(self) -> int:
+        """HP damage; ``T`` counts as 0 against resistance."""
+        return 0 if self.damage == "T" else int(self.damage or 0)
 
 
 # ---------------------------------------------------------------------------
@@ -772,7 +850,10 @@ def load_mauling_deck() -> dict[int, MaulingCard]:
     deck: dict[int, MaulingCard] = {}
     with open(_cards_path("mauling.csv"), encoding="utf-8") as f:
         for row in csv.DictReader(f):
-            cid = int(row["card_id"].strip())
+            raw_id = (row.get("card_id") or "").strip()
+            if not raw_id:
+                continue
+            cid = int(raw_id)
             # Attack type: A=air (↔ human shields), G=ground (↔ defend),
             # S=sabotage (↔ patrol). First char of CSV value; see AttackType.
             from .constants import AttackType
@@ -815,6 +896,31 @@ def load_mauling_deck() -> dict[int, MaulingCard]:
                 raise ValueError(f"mauling {cid}: {exc}") from exc
             from .i18n import format_mauling_target
 
+            # Printed damage column: ``damage`` or ``big_damage``.
+            # With the unified damage deck this is a draw mode
+            # (1/2/3 together, 2L/2H/3H pick, T). Bare ints mean together.
+            printed_raw = ""
+            for key in ("damage", "big_damage"):
+                if key in row and (row.get(key) or "").strip() != "":
+                    printed_raw = (row.get(key) or "").strip()
+                    break
+            if printed_raw:
+                damage_draw = parse_mauling_draw_mode(printed_raw)
+            elif hit_category > 0:
+                # Legacy fallback: category 1→1, 3→2 together, 5/10→3 together.
+                damage_draw = (
+                    "1" if hit_category <= 1 else "2" if hit_category <= 3 else "3"
+                )
+            else:
+                damage_draw = "0"
+            # Flat big_damage kept for legacy paths / features (T, or draw count).
+            if damage_draw == "T":
+                big_damage: int | str = "T"
+            elif damage_draw == "0":
+                big_damage = 0
+            else:
+                big_damage = mauling_draw_count(damage_draw)
+
             deck[cid] = MaulingCard(
                 id=cid,
                 name=row["name"].strip(),
@@ -822,6 +928,9 @@ def load_mauling_deck() -> dict[int, MaulingCard]:
                     "target": target,
                     "target_label": format_mauling_target(target),
                     "hit_category": hit_category,
+                    "big_damage": big_damage,
+                    "damage_draw": damage_draw,
+                    "attack_reward": 1,
                     "discard": discard,
                     "fail_hit_category": fail_hit,
                     "attack_type": attack_type,
@@ -947,11 +1056,61 @@ def select_resistance_deck(
 
 
 def load_hit_decks() -> dict[int, dict[int, HitCard]]:
-    """One deck per attack category. Card backs are 1 $, 3 $, 5 $, and 10 $."""
+    """Legacy category decks, or empty when hit.csv is the unified damage deck."""
+    data = load_hit_data()
+    if data["mode"] == "legacy":
+        return data["decks"]
+    return {}
+
+
+def load_damage_catalog() -> dict[int, HitCard]:
+    """Unified damage/money cards (filtered per game by min_players)."""
+    data = load_hit_data()
+    if data["mode"] == "unified":
+        return data["catalog"]
+    return {}
+
+
+def load_hit_data() -> dict:
+    """
+    Load hit.csv as either:
+
+    - unified: ``card_id,damage,min_num_players[,cash]``
+    - legacy: ``card_id,damage_1,damage_3,damage_5,damage_10``
+    """
     from .constants import ATTACK_CATEGORIES
 
+    path = _cards_path("hit.csv")
+    with open(path, encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        fields = set(reader.fieldnames or [])
+        rows = list(reader)
+
+    if "damage" in fields:
+        catalog: dict[int, HitCard] = {}
+        for row in rows:
+            raw_id = (row.get("card_id") or "").strip()
+            if not raw_id:
+                continue
+            cid = int(raw_id)
+            damage = parse_hit_face(row.get("damage") or "0")
+            min_players = _int_or_zero(row.get("min_num_players") or row.get("min_players") or "2")
+            if min_players <= 0:
+                min_players = 2
+            cash_raw = (row.get("cash") or "").strip()
+            cash = int(cash_raw) if cash_raw else 1
+            catalog[cid] = HitCard(
+                id=cid,
+                damage=damage,
+                cash=cash,
+                category=0,
+                min_players=min_players,
+            )
+        if not catalog:
+            raise ValueError("hit.csv unified deck is empty")
+        return {"mode": "unified", "catalog": catalog, "decks": {}}
+
     columns = {1: "damage_1", 3: "damage_3", 5: "damage_5", 10: "damage_10"}
-    # Default decks use a tight band; minimal also allows 0 / T (and 1 on cat 10).
     allowed = {
         1: {0, 1, "T"},
         3: {0, 1, 2, "T"},
@@ -959,24 +1118,23 @@ def load_hit_decks() -> dict[int, dict[int, HitCard]]:
         10: {1, 2, 3, 4, "T"},
     }
     decks: dict[int, dict[int, HitCard]] = {cat: {} for cat in ATTACK_CATEGORIES}
-    with open(_cards_path("hit.csv"), encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            cid = int(row["card_id"].strip())
-            for cat, column in columns.items():
-                value = parse_hit_face(row[column])
-                if value not in allowed[cat]:
-                    raise ValueError(
-                        f"hit.csv card {cid} category {cat} has invalid damage {value}"
-                    )
-                decks[cat][cid] = HitCard(
-                    id=cid, category=cat, damage=value, cash=cat
+    for row in rows:
+        cid = int(row["card_id"].strip())
+        for cat, column in columns.items():
+            value = parse_hit_face(row[column])
+            if value not in allowed[cat]:
+                raise ValueError(
+                    f"hit.csv card {cid} category {cat} has invalid damage {value}"
                 )
+            decks[cat][cid] = HitCard(
+                id=cid, category=cat, damage=value, cash=cat, min_players=2
+            )
     sizes = {cat: len(deck) for cat, deck in decks.items()}
     if any(n <= 0 for n in sizes.values()):
         raise ValueError(f"hit.csv must contain cards in every category, found {sizes}")
     if len(set(sizes.values())) != 1:
         raise ValueError(f"hit.csv categories must have equal size, found {sizes}")
-    return decks
+    return {"mode": "legacy", "catalog": {}, "decks": decks}
 
 
 # Cached catalogs (immutable definitions)
@@ -985,4 +1143,7 @@ OFFICER_CATALOG = load_officer_deck()
 PILLAGE_CATALOG = load_pillage_deck()
 MAULING_CATALOG = load_mauling_deck()
 RESISTANCE_CATALOG = load_resistance_deck()
-HIT_DECKS = load_hit_decks()
+_HIT_DATA = load_hit_data()
+HIT_DECKS = _HIT_DATA["decks"] if _HIT_DATA["mode"] == "legacy" else {}
+DAMAGE_CATALOG = _HIT_DATA["catalog"] if _HIT_DATA["mode"] == "unified" else {}
+HIT_DECK_MODE = _HIT_DATA["mode"]

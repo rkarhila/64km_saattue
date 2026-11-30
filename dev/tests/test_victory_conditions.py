@@ -16,6 +16,44 @@ def test_config_defaults():
     assert PROMOTION_POINTS_TO_WIN == 6
     assert CASH_TO_WIN == 25
     assert get_config().CASH_WIN_AT_END_OF_ROUND is False
+    assert int(getattr(get_config(), "PROMOTION_POOL", 0) or 0) == 0
+
+
+def test_money_pool_exhausted_richest_wins():
+    engine = _engine(seed=3)
+    p0, p1 = engine.players
+    p0.get_cash(8)
+    p1.get_cash(3)
+    # Pretend the unified damage/money pile is empty.
+    engine.damage_deck.deck.clear()
+    engine.damage_deck.discard.clear()
+    from sixtyfivekmconvoy.core import cards as cards_mod
+    from sixtyfivekmconvoy.core import engine as engine_mod
+
+    old = cards_mod.DAMAGE_CATALOG
+    try:
+        cards_mod.DAMAGE_CATALOG = {0: object()}
+        engine_mod.DAMAGE_CATALOG = cards_mod.DAMAGE_CATALOG
+        result = engine.check_money_pool_exhausted()
+        assert result is not None and result.terminal
+        assert engine.ranking[0]["number"] == p0.number
+    finally:
+        cards_mod.DAMAGE_CATALOG = old
+        engine_mod.DAMAGE_CATALOG = old
+
+
+def test_promotion_pool_exhausted_most_pp_wins():
+    engine = _engine(seed=4)
+    p0, p1 = engine.players
+    engine.promotion_pool_size = 1
+    engine.promotion_pool_remaining = 1
+    p0.promotion_points = 2
+    p1.promotion_points = 5
+    # Simulate the last pool token being awarded to p0.
+    engine.promotion_pool_remaining = 0
+    result = engine._end_most_promotion()
+    assert result.terminal
+    assert engine.ranking[0]["number"] == p1.number
 
 
 def test_cash_to_win_immediate():

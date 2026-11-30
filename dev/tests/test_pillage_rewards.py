@@ -38,6 +38,13 @@ def test_catalog_loads_new_pillage_columns():
 def test_sober_unit_draws_cards_and_becomes_influenced():
     unit = _unit()
     player = unit.player
+    # Current action card is what pillage rotates when the loot intoxicates.
+    unit.actioncard = [17]
+    unit.actiontaken = [None]
+    unit.action_tiring = [False]
+    unit.action_flipped = [False]
+    unit.action_tucked = [False]
+    unit.engine.current_action_index = 0
     before = len(player.action_cards)
     applied = action_mod._apply_pillage_reward(
         player, unit, _card(6), disciplined=False
@@ -47,6 +54,7 @@ def test_sober_unit_draws_cards_and_becomes_influenced():
     assert applied["atrocities"] == 0
     assert len(player.action_cards) == before + 2
     assert unit.under_influence == 1
+    assert unit.action_flipped[0] is True
     assert unit.atrocities == 0
     line = action_mod.format_pillage_effect(unit, _card(6), applied=applied)
     assert "nostaa 2 korttia" in line
@@ -111,4 +119,4 @@ def test_officer_does_not_block_atrocity_when_already_influenced():
     assert applied["intoxicate_ignored"] is False
     assert unit.atrocities == 1
     assert unit.under_influence == 1
-    assert unit.player.total_cash == 1
+    assert unit.player.total_cash == 2

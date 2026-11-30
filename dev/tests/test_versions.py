@@ -69,6 +69,7 @@ from sixtyfivekmconvoy.core.config import (
     MAULING_QUEUE_FACE_UP,
     PILLAGE_QUEUE_FACE_UP,
     PROMOTION_POINTS_TO_WIN,
+    PROMOTION_POOL,
     RESISTANCE_QUEUE_LENGTH,
     SCOUT_RESISTANCE_DRAW,
     USE_OFFICER_QUEUE,
@@ -78,8 +79,9 @@ from sixtyfivekmconvoy.core.engine import GameEngine
 
 assert CONFIG_NAME == "minimal"
 assert CARDS_TO_DEAL == 5
-assert CASH_TO_WIN == 15
-assert PROMOTION_POINTS_TO_WIN == 3
+assert CASH_TO_WIN == 0
+assert PROMOTION_POINTS_TO_WIN == 0
+assert PROMOTION_POOL == 11
 assert USE_OFFICER_QUEUE is False
 assert MAULING_QUEUE_FACE_UP is True
 assert PILLAGE_QUEUE_FACE_UP is True
@@ -87,6 +89,8 @@ assert RESISTANCE_QUEUE_LENGTH == 1
 assert SCOUT_RESISTANCE_DRAW == 1
 engine = GameEngine()
 engine.reset(num_players=3, seed=1)
+assert engine.uses_damage_deck()
+assert engine.promotion_pool_remaining == 11
 assert len(engine.officer_queue) == 0
 assert len(engine.resistance_queue) == 1
 front_id, front_visible = engine.resistance_queue.cards_and_visibilities[0]
@@ -245,10 +249,11 @@ def test_server_version_is_chosen_before_import():
     script = """
 from sixtyfivekmconvoy.boot import prepare_version
 prepare_version("minimal")
-from sixtyfivekmconvoy.core.config import CASH_TO_WIN, CONFIG_NAME
+from sixtyfivekmconvoy.core.config import CASH_TO_WIN, CONFIG_NAME, PROMOTION_POOL
 from sixtyfivekmconvoy.core.cards import _cards_dir
 assert CONFIG_NAME == "minimal"
-assert CASH_TO_WIN == 15
+assert CASH_TO_WIN == 0
+assert PROMOTION_POOL == 11
 assert _cards_dir().endswith("versions/minimal/cards")
 """
     subprocess.run(

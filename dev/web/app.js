@@ -1,6 +1,38 @@
 (() => {
   const convoyTransport = window.convoyTransport || fetch.bind(window);
   const $ = (id) => document.getElementById(id);
+
+  /**
+   * Configurable status marker glyphs/colors.
+   * Empty glyph + color → solid circle (used for tiredness).
+   * Override here or via CSS --symbol-* variables.
+   */
+  const STATUS_SYMBOLS = {
+    tired: { glyph: "", color: "#3dce6a" },
+    under_influence: { glyph: "🍸", color: "#e6c84a" },
+    atrocity: { glyph: "💀", color: "#ffffff" },
+  };
+
+  function applyStatusSymbolVars() {
+    const root = document.documentElement;
+    root.style.setProperty("--symbol-tired", JSON.stringify(STATUS_SYMBOLS.tired.glyph || ""));
+    root.style.setProperty("--symbol-tired-color", STATUS_SYMBOLS.tired.color);
+    root.style.setProperty(
+      "--symbol-influence",
+      JSON.stringify(STATUS_SYMBOLS.under_influence.glyph || "")
+    );
+    root.style.setProperty(
+      "--symbol-influence-color",
+      STATUS_SYMBOLS.under_influence.color
+    );
+    root.style.setProperty(
+      "--symbol-atrocity",
+      JSON.stringify(STATUS_SYMBOLS.atrocity.glyph || "")
+    );
+    root.style.setProperty("--symbol-atrocity-color", STATUS_SYMBOLS.atrocity.color);
+  }
+  applyStatusSymbolVars();
+
   const CT = {
     CHOOSE_CARD: 0,
     CHOOSE_ACTION: 1,
@@ -942,6 +974,13 @@
     "mauling.target": "Kohde",
     "mauling.type": "Tyyppi",
     "mauling.damage": "Vahinko",
+    "mauling.draw_1": "1 kortti",
+    "mauling.draw_2": "2 korttia",
+    "mauling.draw_3": "3 korttia",
+    "mauling.draw_2L": "Heikompi kahdesta",
+    "mauling.draw_2H": "Parempi kahdesta",
+    "mauling.draw_3H": "Paras kolmesta",
+    "mauling.draw_T": "Väsyttää",
     "mauling.hit_category": "Osumaluokka",
     "mauling.discard": "Korttien poisto",
     "mauling.must_discard": "Poista {n} korttia.",
@@ -956,6 +995,9 @@
     "pillage.atrocities_if_under_influence": "Hirmuteko, jos humalassa",
     "pillage.cards": "Kortteja",
     "pillage.intoxicate": "Humalaannuttaa",
+    "ui.service.pick_marker": "Valitse väsymysmerkki poistoon",
+    "ui.service.pick_markers": "Valitse {n} väsymysmerkkiä poistoon",
+    "ui.service.pick_hint": "Napsauta huollettavan yksikön väsymysmerkittyä korttia.",
     "deck.officer": "Upseeri",
     "officer.always_on": "Aina päällä",
     "officer.discard": "Poista",
@@ -987,6 +1029,35 @@
     "ui.scout.unknown_card": "Tuntematon (paikka {n})",
     "ui.cash_unit": "$",
     "log.cash_many": "{n} $",
+    "ui.attack.draw_one": "Vedä vahinkopakasta (yksi kortti)",
+    "ui.attack.draw_two": "Vedä vahinkopakasta (kaksi korttia)",
+    "ui.attack.draw_three": "Vedä vahinkopakasta (kolme korttia)",
+    "ui.attack.rule_infantry": "Valitse yksi kortti rahaksi; toinen on vahinkoa.",
+    "ui.attack.rule_panzer": "Valitse yksi kortti rahaksi; kaksi muuta ovat vahinkoa.",
+    "ui.attack.rule_logistics": "Kortti menee suoraan vahingoksi; ei rahaa.",
+    "ui.attack.continue": "Hyökkää",
+    "ui.attack.kept": "Raha",
+    "ui.attack.damage": "Vahinko",
+    "ui.attack.pick_money": "Valitse kortti, jonka pidät rahana",
+    "ui.attack.pick_damage": "Valitse {n} korttia vahingoksi",
+    "ui.attack.take_from_deck": "Nosta {n} korttia vahinkopakasta",
+    "ui.attack.take_hint": "Napsauta vahinkopakkaa nostaaksesi kortit.",
+    "ui.attack.confirm_damage": "Vahinkokortit — kiinnitä vastarintaan",
+    "ui.attack.keep_hint": "Valitsemasi kortti on rahakortti (käteisarvo kuvakkeessa). Muut kortit kiinnitetään vastarintaan vahinkona.",
+    "ui.attack.assign_damage_hint": "Valitse vahinkokortit. Jäljelle jäävä kortti tulee rahaksi.",
+    "ui.attack.damage_only_hint": "Nämä kortit kiinnitetään vastarintaan vahinkona. Rahaa ei tule.",
+    "ui.mauling.take_from_deck": "Nosta {n} korttia vahinkopakasta (moukarointi)",
+    "ui.mauling.confirm_damage": "Moukaroinnin vahinkokortit",
+    "ui.mauling.applied_hint": "Korostetut kortit vaikuttavat kohteeseen. T-kortit poistetaan ja yksikkö väsyy.",
+    "deck.damage": "Vahinko / raha",
+    "ui.money_tokens": "Rahakortit",
+    "ui.promotion_pool": "Ylennyspooli: {n}",
+    "ui.mauling.pause_title": "Moukarointi",
+    "ui.mauling.effect_label": "Vaikutus",
+    "ui.resistance.loot_pause": "*{name}* tuhottu — uudet ryöstökortit jonoon.",
+    "ui.scout.selected_title": "Valittu kortti ({queue})",
+    "ui.scout.revealed_title": "Paljastetut kortit",
+    "ui.scout.choose_from_drawn": "Valitse yksi kortti jonoon.",
     "ui.cash_in.title": "Vaihda kortteja rahaksi?",
     "ui.cash_in.discard_hint": "Hylkää {n} korttia ja saa {cash}. Kortit menevät poistopakkaan.",
     "ui.cash_in.remove_hint": "Poista {n} korttia pelistä ja saa {cash}. Kortit eivät palaa pakkaan.",
@@ -1009,6 +1080,13 @@
       "unit.free_cargo": "Free cargo space: {n}",
       "unit.damage": "Damage",
       "unit.damage_category": "Category {n}",
+      "mauling.draw_1": "1 card",
+      "mauling.draw_2": "2 cards",
+      "mauling.draw_3": "3 cards",
+      "mauling.draw_2L": "Lesser of 2",
+      "mauling.draw_2H": "Better of 2",
+      "mauling.draw_3H": "Best of 3",
+      "mauling.draw_T": "Tire",
       "ui.verb.scout": "Scout",
       "ui.verb.search": "Search",
       "ui.verb.sigint": "Sigint",
@@ -1033,6 +1111,35 @@
       "ui.scout.unknown_card": "Unknown (slot {n})",
       "ui.cash_unit": "$",
       "log.cash_many": "{n} $",
+      "ui.attack.draw_one": "Draw from the damage deck (one card)",
+      "ui.attack.draw_two": "Draw from the damage deck (two cards)",
+      "ui.attack.draw_three": "Draw from the damage deck (three cards)",
+      "ui.attack.rule_infantry": "Keep one card as money; the other is damage.",
+      "ui.attack.rule_panzer": "Keep one card as money; the other two are damage.",
+      "ui.attack.rule_logistics": "The card goes straight to damage; no money.",
+      "ui.attack.continue": "Attack",
+      "ui.attack.kept": "Money",
+      "ui.attack.damage": "Damage",
+      "ui.attack.pick_money": "Choose the card to keep as money",
+      "ui.attack.pick_damage": "Choose {n} card(s) as damage",
+      "ui.attack.take_from_deck": "Draw {n} card(s) from the damage deck",
+      "ui.attack.take_hint": "Click the damage deck to draw the cards.",
+      "ui.attack.confirm_damage": "Damage cards — attach to the resistance",
+      "ui.attack.keep_hint": "The card you pick is a money token (cash value on the icon). The other cards stick to the resistance as damage.",
+      "ui.attack.assign_damage_hint": "Choose the damage cards. The remaining card becomes money.",
+      "ui.attack.damage_only_hint": "These cards stick to the resistance as damage. No money.",
+      "ui.mauling.take_from_deck": "Draw {n} card(s) from the damage deck (mauling)",
+      "ui.mauling.confirm_damage": "Mauling damage cards",
+      "ui.mauling.applied_hint": "Highlighted cards affect the target. T cards are discarded and the unit tires.",
+      "deck.damage": "Damage / money",
+      "ui.money_tokens": "Money cards",
+      "ui.promotion_pool": "Promotion pool: {n}",
+      "ui.mauling.pause_title": "Mauling",
+      "ui.mauling.effect_label": "Effect",
+      "ui.resistance.loot_pause": "*{name}* destroyed — new pillage cards enter the queue.",
+      "ui.scout.selected_title": "Selected card ({queue})",
+      "ui.scout.revealed_title": "Revealed cards",
+      "ui.scout.choose_from_drawn": "Choose one card for the queue.",
       "ui.cash_in.title": "Cash cards in?",
       "ui.cash_in.discard_hint": "Discard {n} cards and gain {cash}. The cards go to the discard pile.",
       "ui.cash_in.remove_hint": "Remove {n} cards from the game and gain {cash}. They do not return to the deck.",
@@ -1134,45 +1241,197 @@
     const destroyCash = Number(
       data.cash_for_destroying ?? data.effect?.cash_for_destroying ?? 0
     );
-    const destroyLabel = destroyCash > 0 ? `(+${destroyCash})` : "";
+    const destroyBadge =
+      destroyCash > 0
+        ? moneyCircleBadge(destroyCash, {
+            title: t("resistance.destroy_cash"),
+            corner: "right",
+          })
+        : "";
     const durBox = fancyBox(
       t("resistance.hitpoints"),
       `<span>${escapeHtml(t("resistance.durability"))}: <strong>${escapeHtml(String(durability))}</strong></span>` +
         (loot
           ? `<span>${escapeHtml(t("resistance.pillage_cards"))}: <strong>${escapeHtml(String(loot))} kpl</strong></span>`
-          : "") +
-        (destroyLabel
-          ? `<span>${escapeHtml(t("resistance.destroy_cash"))}: <strong class="reward-chip contingent">${escapeHtml(destroyLabel)}</strong></span>`
           : "")
     );
 
     return (
+      destroyBadge +
       (eyebrow
         ? `<div class="fancy-eyebrow">${escapeHtml(eyebrow)}</div>`
         : `<div class="fancy-eyebrow">${escapeHtml(t("deck.resistance"))}</div>`) +
-      `<div class="fancy-title">${escapeHtml(name)}` +
-      (destroyLabel
-        ? `<span class="reward-chip contingent title-cash" title="Vain jos vastarinta tuhotaan">${escapeHtml(destroyLabel)}</span>`
-        : "") +
-      `</div>` +
+      `<div class="fancy-title">${escapeHtml(name)}</div>` +
       `<div class="fancy-body">${ambushBox}${counterBox}${durBox}</div>`
     );
+  }
+
+  function moneyCircleBadge(amount, { title = "", corner = "left" } = {}) {
+    const n = Number(amount);
+    if (!(n > 0)) return "";
+    const cornerClass = corner === "right" ? "badge-corner-right" : "badge-corner-left";
+    return (
+      `<span class="money-circle-badge ${cornerClass}"` +
+      (title ? ` title="${escapeHtml(title)}"` : "") +
+      `>${escapeHtml(String(n))}$</span>`
+    );
+  }
+
+  function statusChipHtml(kind) {
+    return `<span class="status-chip ${kind}" aria-hidden="true"></span>`;
+  }
+
+  /** Turn cost/effect glyphs into STATUS_SYMBOLS chips (green ● / 🍸 / 💀). */
+  function decorateStatusSymbols(text) {
+    if (text == null || text === "") return "";
+    const pairs = [
+      [STATUS_SYMBOLS.under_influence.glyph, "influence"],
+      [STATUS_SYMBOLS.atrocity.glyph, "atrocity"],
+      [STATUS_SYMBOLS.tired.glyph, "tired"],
+      ["🟢", "tired"],
+      ["🟡", "influence"],
+      ["⚪", "atrocity"],
+      ["🍸", "influence"],
+      ["💀", "atrocity"],
+    ];
+    const seen = new Set();
+    const ordered = [];
+    for (const [glyph, kind] of pairs) {
+      if (!glyph || seen.has(glyph)) continue;
+      seen.add(glyph);
+      ordered.push([glyph, kind]);
+    }
+    ordered.sort((a, b) => b[0].length - a[0].length);
+    let out = escapeHtml(String(text));
+    for (const [glyph, kind] of ordered) {
+      out = out.split(glyph).join(statusChipHtml(kind));
+    }
+    return out;
+  }
+
+  function lootLuggageBadge(value, { corner = "right" } = {}) {
+    const n = Number(value);
+    if (!(n > 0)) return "";
+    const cornerClass = corner === "left" ? "badge-corner-left" : "badge-corner-right";
+    return (
+      `<span class="loot-luggage-badge ${cornerClass}" title="${escapeHtml(
+        t("pillage.loot")
+      )}">` +
+      `<span class="loot-luggage-mark" aria-hidden="true">🛄</span>` +
+      `<span class="loot-luggage-value">${escapeHtml(String(n))}</span>` +
+      `</span>`
+    );
+  }
+
+  function damageExplosionStrip(damage) {
+    const raw = String(damage ?? "").trim().toUpperCase();
+    if (raw === "T") {
+      return (
+        `<div class="mauling-damage-strip mauling-damage-strip-tire" aria-label="T">` +
+        `<span class="status-chip tired" title="Väsymys"></span>` +
+        `</div>`
+      );
+    }
+    const n = Math.max(0, Math.min(12, Number(damage) || 0));
+    if (n <= 0) return "";
+    const marks = Array.from({ length: n }, () =>
+      `<span class="mauling-damage-burst" aria-hidden="true">💥</span>`
+    ).join("");
+    return `<div class="mauling-damage-strip" aria-label="${n}">${marks}</div>`;
+  }
+
+  /** Damage-card face: 💥×n, tired symbol for T, blank for 0. */
+  function damageFaceGlyphs(damage) {
+    const raw = String(damage ?? "").trim().toUpperCase();
+    if (raw === "T") {
+      const tireGlyph = STATUS_SYMBOLS.tired.glyph || "●";
+      return {
+        html:
+          `<span class="damage-face-tire" title="T">` +
+          `<span class="status-chip tired" aria-hidden="true"></span>` +
+          `<span class="sr-only">${escapeHtml(tireGlyph)}</span>` +
+          `</span>`,
+        label: "T",
+      };
+    }
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) {
+      return { html: `<span class="damage-face-blank" aria-hidden="true"></span>`, label: "0" };
+    }
+    const capped = Math.min(8, Math.max(0, Math.floor(n)));
+    const marks = Array.from({ length: capped }, () => "💥").join("");
+    return {
+      html: `<span class="damage-face-blasts" aria-label="${capped}">${marks}</span>`,
+      label: String(capped),
+    };
+  }
+
+  /**
+   * Mauling damage-draw badge.
+   * Together: 🂠 / 🂠+🂠 / 🂠+🂠+🂠
+   * Pick: 🂠🂠↓ lesser of 2, 🂠🂠↑ better of 2, 🂠🂠🂠↑ best of 3.
+   */
+  function maulingDrawBadge(mode) {
+    const key = String(mode || "").trim().toUpperCase();
+    const map = {
+      "1": { glyphs: "🂠", labelKey: "mauling.draw_1" },
+      "2": { glyphs: "🂠+🂠", labelKey: "mauling.draw_2" },
+      "3": { glyphs: "🂠+🂠+🂠", labelKey: "mauling.draw_3" },
+      "2L": { glyphs: "🂠🂠↓", labelKey: "mauling.draw_2L" },
+      "2H": { glyphs: "🂠🂠↑", labelKey: "mauling.draw_2H" },
+      "3H": { glyphs: "🂠🂠🂠↑", labelKey: "mauling.draw_3H" },
+      T: {
+        glyphs: STATUS_SYMBOLS.tired.glyph || "●",
+        labelKey: "mauling.draw_T",
+        className: "mauling-draw-tired",
+      },
+    };
+    const entry = map[key];
+    if (!entry) return "";
+    const label = t(entry.labelKey);
+    const glyphsHtml =
+      key === "T"
+        ? `<span class="status-chip tired" aria-hidden="true"></span>`
+        : escapeHtml(entry.glyphs);
+    return (
+      `<div class="mauling-draw-badge${entry.className ? " " + entry.className : ""}" title="${escapeHtml(label)}">` +
+      `<span class="mauling-draw-glyphs" aria-hidden="true">${glyphsHtml}</span>` +
+      `<span class="mauling-draw-label">${escapeHtml(label)}</span>` +
+      `</div>`
+    );
+  }
+
+  function inferMaulingDrawMode(effect) {
+    if (!effect) return "";
+    if (effect.damage_draw) return String(effect.damage_draw);
+    const raw = effect.big_damage;
+    if (raw == null) return "";
+    const text = String(raw).trim().toUpperCase();
+    if (["T", "1", "2", "3", "2L", "2H", "3H"].includes(text)) return text;
+    return "";
   }
 
   function renderMaulingFancyHtml(card) {
     const effect = card.effect || {};
     const target = effect.target_label || effect.target || "?";
     const atype = effect.attack_type || "G";
-    const hitCat = Number(effect.hit_category || 0);
+    const rawDmg =
+      effect.big_damage != null
+        ? effect.big_damage
+        : effect.damage != null
+          ? effect.damage
+          : effect.hit_category || 0;
+    const isTire = String(rawDmg).toUpperCase() === "T";
+    const bigDmgLabel = isTire ? "T" : String(Number(rawDmg) || 0);
     const discardN = Number(effect.discard || 0);
     const failHit = Number(effect.fail_hit_category || 0);
-
     const targetBox = fancyBox(
       t("mauling.target_type"),
       `<span>${escapeHtml(t("mauling.target"))}: <strong>${escapeHtml(String(target))}</strong></span>` +
         `<span>${escapeHtml(t("mauling.type"))}: <strong>${escapeHtml(attackTypeLabel(atype))}</strong></span>`
     );
 
+    const drawMode = inferMaulingDrawMode(effect);
     let effectBox = "";
     if (discardN > 0) {
       effectBox = fancyBox(
@@ -1182,29 +1441,71 @@
             ? `<span>${escapeHtml(t("mauling.fail_hit", { m: failHit }))}</span>`
             : "")
       );
-    } else if (hitCat > 0) {
+    } else if (drawMode && drawMode !== "0") {
+      const drawKeys = {
+        "1": "mauling.draw_1",
+        "2": "mauling.draw_2",
+        "3": "mauling.draw_3",
+        "2L": "mauling.draw_2L",
+        "2H": "mauling.draw_2H",
+        "3H": "mauling.draw_3H",
+        T: "mauling.draw_T",
+      };
+      const drawLabel = drawKeys[drawMode]
+        ? t(drawKeys[drawMode])
+        : bigDmgLabel;
       effectBox = fancyBox(
         t("mauling.damage"),
-        `<span>${escapeHtml(t("mauling.hit_category"))}: <strong>${escapeHtml(String(hitCat))}</strong></span>`
+        `<span><strong>${escapeHtml(drawLabel)}</strong></span>`
+      );
+    } else {
+      effectBox = fancyBox(
+        t("mauling.damage"),
+        `<span><strong>${escapeHtml(bigDmgLabel)}</strong></span>`
       );
     }
+
+    const drawBadge = discardN > 0 ? "" : maulingDrawBadge(drawMode);
+    const damageStrip =
+      discardN > 0 || drawBadge ? "" : damageExplosionStrip(rawDmg);
 
     return (
       `<div class="fancy-eyebrow">${escapeHtml(t("deck.mauling"))}</div>` +
       `<div class="fancy-title">${escapeHtml(card.name || "?")}</div>` +
-      `<div class="fancy-body">${targetBox}${effectBox}</div>`
+      `<div class="fancy-body">${targetBox}${effectBox}</div>` +
+      drawBadge +
+      damageStrip
+    );
+  }
+
+  function renderDamageFancyHtml(card) {
+    const rawDmg = card.damage != null ? card.damage : 0;
+    const isTire = rawDmg === "T" || String(rawDmg).toUpperCase() === "T";
+    const face = damageFaceGlyphs(rawDmg);
+    const cash = Number(card.cash != null ? card.cash : 1);
+    return (
+      moneyCircleBadge(cash, { corner: "left" }) +
+      (isTire
+        ? `<span class="corner-mark corner-br symbol-tired" title="Väsymys" aria-hidden="true"></span>`
+        : "") +
+      `<div class="fancy-eyebrow">${escapeHtml(t("deck.damage"))}</div>` +
+      `<div class="fancy-title damage-face-title">${face.html}</div>` +
+      `<div class="fancy-body">` +
+      fancyBox(t("mauling.damage"), `<span><strong>${escapeHtml(face.label)}</strong></span>`) +
+      `</div>`
     );
   }
 
   function renderPillageFancyHtml(card) {
     const reward = card.reward || {};
     const cash = Number(reward.cash || 0);
-    const loot = Array.isArray(reward.loot) ? reward.loot : [];
+    const lootList = Array.isArray(reward.loot) ? reward.loot : [];
     const atrocities = Number(reward.atrocities || 0);
     const atrocitiesIfDrunk = Number(reward.atrocities_if_under_influence || 0);
     const cards = Number(reward.cards || 0);
     const intoxicate = Number(reward.intoxicate || 0);
-    const lootChips = loot.filter((v) => Number(v) > 0);
+    const lootChips = lootList.filter((v) => Number(v) > 0);
+    const lootTotal = lootChips.reduce((sum, v) => sum + Number(v), 0);
     const lines = [];
     if (cash > 0) {
       lines.push(
@@ -1240,9 +1541,21 @@
       ? fancyBox("", lines.join(""))
       : fancyBox("", `<span class="muted">—</span>`);
 
+    const lootCorner = cash > 0 ? "right" : "left";
+    const cashBadge = moneyCircleBadge(cash, {
+      title: t("pillage.cash"),
+      corner: "left",
+    });
+    const lootBadge = lootLuggageBadge(lootTotal, { corner: lootCorner });
+    const titlePad =
+      (cash > 0 || (lootTotal > 0 && lootCorner === "left") ? " has-badge-left" : "") +
+      (lootTotal > 0 && lootCorner === "right" ? " has-badge-right" : "");
+
     return (
+      cashBadge +
+      lootBadge +
       `<div class="fancy-eyebrow">${escapeHtml(t("deck.pillage"))}</div>` +
-      `<div class="fancy-title">${escapeHtml(card.name || "?")}</div>` +
+      `<div class="fancy-title${titlePad}">${escapeHtml(card.name || "?")}</div>` +
       `<div class="fancy-body">${body}</div>`
     );
   }
@@ -1295,8 +1608,8 @@
       `<div class="face-head"><span>${escapeHtml(troop)}</span><span>${escapeHtml(zone)}</span></div>` +
       `<div class="face-title">${escapeHtml(title)}${mark}</div>` +
       `<div class="face-meta">` +
-      `<span class="cost">${escapeHtml(cost)}</span>` +
-      `<span class="effects">${escapeHtml(effects)}</span>` +
+      `<span class="cost">${decorateStatusSymbols(cost)}</span>` +
+      `<span class="effects">${decorateStatusSymbols(effects)}</span>` +
       `</div>` +
       (detail ? `<div class="officer-detail">${escapeHtml(detail)}</div>` : "") +
       `</div>`
@@ -1333,17 +1646,29 @@
   }
 
   function renderDamageTuckHtml(marker) {
-    const damage = Number(marker.damage);
-    const shown = Number.isFinite(damage) ? damage : "";
-    const category = marker.category;
-    const cat =
-      category == null
-        ? ""
-        : `<div class="officer-tuck-meta">${escapeHtml(t("unit.damage_category", { n: category }))}</div>`;
+    const face =
+      marker.damage_face != null ? marker.damage_face : marker.damage;
+    if (face === "T" || String(face).toUpperCase() === "T") {
+      return (
+        `<div class="officer-tuck-name">${escapeHtml(t("unit.damage"))}</div>` +
+        `<div class="damage-tuck-num damage-tuck-tire">T</div>` +
+        `<span class="corner-mark corner-br symbol-tired" title="Väsymys" aria-hidden="true"></span>`
+      );
+    }
+    const n = Number(face);
+    const shown = Number.isFinite(n) ? n : String(face || "");
+    const bursts =
+      Number.isFinite(n) && n > 0
+        ? Array.from(
+            { length: Math.min(12, n) },
+            () => `<span class="mauling-damage-burst" aria-hidden="true">💥</span>`
+          ).join("")
+        : "";
     return (
       `<div class="officer-tuck-name">${escapeHtml(t("unit.damage"))}</div>` +
-      `<div class="damage-tuck-num">${shown}</div>` +
-      cat
+      (bursts
+        ? `<div class="damage-tuck-bursts">${bursts}</div>`
+        : `<div class="damage-tuck-num">${escapeHtml(String(shown))}</div>`)
     );
   }
 
@@ -1356,8 +1681,8 @@
     return (
       `<div class="officer-tuck-name">${escapeHtml(title)}</div>` +
       `<div class="face-meta officer-tuck-meta">` +
-      `<span class="cost">${escapeHtml(cost)}</span>` +
-      `<span class="effects">${escapeHtml(effects)}</span>` +
+      `<span class="cost">${decorateStatusSymbols(cost)}</span>` +
+      `<span class="effects">${decorateStatusSymbols(effects)}</span>` +
       `</div>` +
       (detail ? `<div class="officer-tuck-action">${escapeHtml(detail)}</div>` : "")
     );
@@ -1369,6 +1694,9 @@
       el.innerHTML = renderResistanceFancyHtml(card);
     } else if (deckKey === "mauling" && card.effect) {
       el.innerHTML = renderMaulingFancyHtml(card);
+    } else if (deckKey === "damage" || (card.damage != null && card.cash != null && !card.effect)) {
+      el.classList.add("fancy-damage");
+      el.innerHTML = renderDamageFancyHtml(card);
     } else if (deckKey === "pillage" && card.reward) {
       el.innerHTML = renderPillageFancyHtml(card);
     } else if (
@@ -1438,7 +1766,7 @@
     if (rewardLabel) {
       title.innerHTML =
         `${escapeHtml(face.title)}` +
-        `<span class="reward-chip contingent" title="Vain jos toiminto onnistuu / on merkityksellinen">${escapeHtml(
+        `<span class="reward-chip contingent" title="Vain jos toiminto onnistuu / on merkityksellinen">${decorateStatusSymbols(
           rewardLabel
         )}</span>`;
     } else {
@@ -1458,8 +1786,8 @@
     const meta = document.createElement("div");
     meta.className = "face-meta";
     meta.innerHTML =
-      `<span class="cost">${escapeHtml(face.cost || "")}</span>` +
-      `<span class="effects">${escapeHtml(face.effects || "")}</span>`;
+      `<span class="cost">${decorateStatusSymbols(face.cost || "")}</span>` +
+      `<span class="effects">${decorateStatusSymbols(face.effects || "")}</span>`;
 
     faceEl.appendChild(head);
     faceEl.appendChild(title);
@@ -1539,6 +1867,8 @@
       chosenFaceIndex = null,
       resolved = false,
       frustrated = false,
+      tiring = false,
+      flipped = false,
       chosenHalo = false,
       chosenBlink = false,
       onFaceClick = null,
@@ -1553,9 +1883,12 @@
       (compact ? " compact" : "") +
       (draggable ? " draggable" : "") +
       (frustrated ? " frustrated" : "") +
+      (tiring ? " is-tiring" : "") +
+      (flipped ? " is-flipped" : "") +
       (frustrated && chosenHalo ? " halo" : "") +
       (frustrated && chosenBlink ? " blink" : "");
     if (disabled && el.tagName === "BUTTON") el.disabled = true;
+    if (flipped) el.title = (el.title ? el.title + " — " : "") + "päihtynyt";
 
     if (draggable) {
       el.draggable = true;
@@ -1571,6 +1904,18 @@
     idBar.className = "card-id";
     idBar.textContent = `#${cardData.id}`;
     el.appendChild(idBar);
+    // Corner decorations: influence TL, tired BR (glyphs from STATUS_SYMBOLS).
+    // When the card is rotated 180°, influence sits at the table's bottom-right.
+    const tl = document.createElement("span");
+    tl.className = "corner-mark corner-tl symbol-influence";
+    tl.title = "päihtynyt";
+    tl.setAttribute("aria-label", "päihtynyt");
+    el.appendChild(tl);
+    const br = document.createElement("span");
+    br.className = "corner-mark corner-br symbol-tired";
+    br.title = tiring ? "Väsymys" : "";
+    br.setAttribute("aria-hidden", "true");
+    el.appendChild(br);
 
     const choosing = Boolean(onFaceClick && highlightOptions);
     const legalSet = Array.isArray(legalFaceIndices)
@@ -1731,14 +2076,28 @@
 
   function isDiscardPick(snap) {
     const p = snap.pending;
-    return p && p.choicetype === CT.CHOOSE_CARDS_TO_DISCARD && !isPayCost(snap);
+    return (
+      p &&
+      p.choicetype === CT.CHOOSE_CARDS_TO_DISCARD &&
+      !isPayCost(snap) &&
+      !isServiceMarkerPick(snap)
+    );
+  }
+
+  function isServiceMarkerPick(snap) {
+    const p = snap.pending;
+    return p && (p.payload || {}).reason === "service_marker";
   }
 
   function isSingleCardPick(snap) {
     const p = snap.pending;
+    const reason = (p && p.payload && p.payload.reason) || "";
     return (
       p &&
       !isAssignFlow(snap) &&
+      !isServiceMarkerPick(snap) &&
+      reason !== "attack_assign_money" &&
+      reason !== "attack_assign_damage" &&
       p.choicetype === CT.CHOOSE_CARD &&
       p.num_choice === 1 &&
       Array.isArray(p.options) &&
@@ -1957,9 +2316,10 @@
   }
 
   function statusCountsForUnit(u) {
+    // Tiredness = tiring marks on cards; influence = upside-down cards.
     return {
-      tired: Math.max(0, Number(u.tiredness) || 0),
-      influence: Number(u.under_influence) > 0 ? 1 : 0,
+      tired: 0,
+      influence: 0,
       atrocity: Math.max(0, Number(u.atrocities) || 0),
     };
   }
@@ -2026,6 +2386,7 @@
 
   function damageCardsHtml(markers, { blinkFresh } = {}) {
     return (markers || [])
+      .filter((marker) => marker.mauling_id == null && !marker.card)
       .map((marker) => {
         const damage = Number(marker.damage);
         const blink = blinkFresh && marker.fresh ? " blink" : "";
@@ -2037,6 +2398,44 @@
         );
       })
       .join("");
+  }
+
+  function appendMaulingDamageTucks(host, markers, { blinkFresh } = {}) {
+    const tucked = (markers || []).filter(
+      (marker) =>
+        marker.mauling_id != null ||
+        marker.damage_card_id != null ||
+        marker.card
+    );
+    if (!tucked.length || !host) return;
+    const row = document.createElement("div");
+    row.className = "resistance-damage-tucks";
+    tucked.forEach((marker) => {
+      const isDamageDeck = marker.damage_card_id != null ||
+        (marker.card && marker.card.damage != null && !marker.card.effect);
+      const card = marker.card || (isDamageDeck
+        ? {
+            id: marker.damage_card_id,
+            damage: marker.damage_face != null ? marker.damage_face : marker.damage,
+            cash: 1,
+          }
+        : {
+            id: marker.mauling_id,
+            effect: { big_damage: marker.damage, attack_reward: 1 },
+            name: t("deck.mauling"),
+          });
+      const el = document.createElement("div");
+      el.className =
+        "queue-card face-up fancy-queue-card resistance-mauling-tuck" +
+        (isDamageDeck ? " fancy-damage" : " fancy-mauling") +
+        (blinkFresh && marker.fresh ? " blink" : "");
+      if (marker.owner != null) {
+        el.classList.add(playerColorClass(marker.owner));
+      }
+      fillFancyQueueCard(el, card, isDamageDeck ? "damage" : "mauling");
+      row.appendChild(el);
+    });
+    host.appendChild(row);
   }
 
   function unitTokenHtml(u, opts) {
@@ -2227,6 +2626,9 @@
       blinkDamage: pauseActive,
     });
     card.appendChild(overlay.firstChild);
+    appendMaulingDamageTucks(el, res.damage_markers || [], {
+      blinkFresh: pauseActive,
+    });
     if (destroyed) {
       const cross = document.createElement("div");
       cross.className = "resistance-cross";
@@ -2314,16 +2716,106 @@
         blinkDamage: pauseActive,
       });
 
-      const slot = document.createElement("div");
-      slot.className = "card-slot";
+      const action = u.action || {};
+      const fullStack = (action.cards && action.cards.length
+        ? action.cards
+        : action.card != null || action.face_up
+          ? [action]
+          : []);
+      const tuckedEntries = fullStack.filter((entry) => Boolean(entry.tucked));
+      const servicePickForUnit =
+        isServiceMarkerPick(snap) &&
+        snap.pending.payload &&
+        Number(snap.pending.payload.target_index) === i;
+      const serviceMarkersForUnit = servicePickForUnit
+        ? snap.pending.payload.markers || []
+        : [];
       const officers = normalizeOfficers(u.officers);
       const lootCards = Array.isArray(u.pillage_cards) ? u.pillage_cards : [];
-      const damageCards = u.damage_markers || [];
+      const tireDamageCards = Array.isArray(u.tiring_damage_cards)
+        ? u.tiring_damage_cards
+        : [];
+      const damageCards = Array.isArray(u.damage_markers) ? u.damage_markers : [];
+      if (tuckedEntries.length || tireDamageCards.length) {
+        const markerRow = document.createElement("div");
+        markerRow.className = "action-marker-tucks";
+        tuckedEntries.forEach((entry) => {
+          const influenced = Boolean(entry.flipped || entry.under_influence);
+          const tired = Boolean(entry.tiring || entry.increases_tiredness);
+          const strip = document.createElement(
+            servicePickForUnit && tired ? "button" : "div"
+          );
+          if (strip.tagName === "BUTTON") strip.type = "button";
+          strip.className =
+            "action-marker-strip" +
+            (influenced ? " is-influence" : "") +
+            (tired ? " is-tired" : "");
+          strip.title = influenced
+            ? "päihtynyt"
+            : tired
+              ? "Väsymys"
+              : "toimintokortti";
+          const dot = document.createElement("span");
+          dot.className =
+            "corner-mark " +
+            (influenced ? "symbol-influence" : "symbol-tired");
+          dot.setAttribute("aria-hidden", "true");
+          strip.appendChild(dot);
+          if (servicePickForUnit && tired) {
+            const markerKind = entry.marker_kind || "old_action";
+            const opt = serviceMarkersForUnit.find(
+              (m) =>
+                (m.kind === markerKind ||
+                  m.kind === "action" ||
+                  m.kind === "old_action" ||
+                  m.kind == null) &&
+                Number(m.index) === Number(entry.index)
+            );
+            if (opt) {
+              strip.classList.add("service-marker-choice");
+              strip.addEventListener("click", () =>
+                sendChoice([Number(opt.option)])
+              );
+            }
+          }
+          markerRow.appendChild(strip);
+        });
+        tireDamageCards.forEach((marker, damageIdx) => {
+          const serviceDamageOpt = servicePickForUnit
+            ? serviceMarkersForUnit.find(
+                (m) =>
+                  m.kind === "damage" && Number(m.index) === damageIdx
+              )
+            : null;
+          const strip = document.createElement(
+            serviceDamageOpt ? "button" : "div"
+          );
+          if (strip.tagName === "BUTTON") strip.type = "button";
+          strip.className =
+            "action-marker-strip is-tired damage-tire-strip" +
+            (serviceDamageOpt ? " service-marker-choice" : "") +
+            (pauseActive && marker.fresh ? " blink" : "");
+          strip.title = "Väsymys (T)";
+          const dot = document.createElement("span");
+          dot.className = "corner-mark symbol-tired";
+          dot.setAttribute("aria-hidden", "true");
+          strip.appendChild(dot);
+          if (serviceDamageOpt) {
+            strip.addEventListener("click", () =>
+              sendChoice([Number(serviceDamageOpt.option)])
+            );
+          }
+          markerRow.appendChild(strip);
+        });
+        wrap.appendChild(markerRow);
+      }
+
+      const slot = document.createElement("div");
+      slot.className = "card-slot";
       if (officers.length || lootCards.length || damageCards.length) {
         slot.classList.add("has-officer", "has-tucks");
       }
       const isDropTarget = assign && assignSet.has(i);
-      const action = u.action || {};
 
       if (isDropTarget) {
         slot.classList.add("drop-target");
@@ -2365,19 +2857,29 @@
             ? snap.pending.payload.card_id
             : null;
 
-        const stack = (action.cards && action.cards.length
-          ? action.cards
-          : action.card != null || action.face_up
-            ? [action]
-            : []);
+        // Full-size cards only: tucked markers already peek under the unit box.
+        const stack = fullStack.filter((entry) => !entry.tucked);
 
         if (!stack.length) {
-          slot.appendChild(buildCardBack(u.player));
+          if (!tuckedEntries.length) {
+            slot.appendChild(buildCardBack(u.player));
+          } else {
+            slot.classList.add("empty-slot");
+            slot.innerHTML = `<div class="slot-placeholder muted">—</div>`;
+          }
         } else {
           const stackEl = document.createElement("div");
           stackEl.className =
             "card-stack" + (stack.length > 1 ? ` stack-n-${Math.min(stack.length, 4)}` : "");
           let anyChoosing = false;
+          const servicePick = servicePickForUnit;
+          const serviceMarkers = serviceMarkersForUnit;
+          const serviceActionOptByStack = new Map();
+          serviceMarkers.forEach((m) => {
+            if (m.kind === "action" || m.kind == null) {
+              serviceActionOptByStack.set(Number(m.index), Number(m.option));
+            }
+          });
           stack.forEach((entry, stackIdx) => {
             const layer = document.createElement("div");
             layer.className = "stack-layer";
@@ -2389,30 +2891,45 @@
                 (activeCardId == null
                   ? stackIdx === stack.length - 1
                   : entry.card === activeCardId);
-              if (isActive) anyChoosing = true;
+              const stackIndex =
+                entry.index != null ? Number(entry.index) : stackIdx;
+              const serviceOption = serviceActionOptByStack.get(stackIndex);
+              const serviceSelectable =
+                servicePick &&
+                Boolean(entry.tiring) &&
+                serviceOption != null;
+              if (isActive || serviceSelectable) anyChoosing = true;
               noteResolvedAction(i, entry, pauseActive);
               const fx = actionFxFor(i, entry.card);
-              layer.appendChild(
-                buildActionCard(cats[String(entry.card)], {
-                  compact: false,
-                  highlightOptions: isActive ? highlight : null,
-                  onFaceClick:
-                    isActive && highlight
-                      ? (option) => sendChoice([option])
+              const cardEl = buildActionCard(cats[String(entry.card)], {
+                compact: false,
+                highlightOptions: isActive ? highlight : null,
+                onFaceClick:
+                  isActive && highlight
+                    ? (option) => sendChoice([option])
+                    : null,
+                chosenFaceIndex:
+                  entry.resolved && entry.chosen_face_index != null
+                    ? entry.chosen_face_index
+                    : fx.haloFaceIndex != null
+                      ? fx.haloFaceIndex
                       : null,
-                  chosenFaceIndex:
-                    entry.resolved && entry.chosen_face_index != null
-                      ? entry.chosen_face_index
-                      : fx.haloFaceIndex != null
-                        ? fx.haloFaceIndex
-                        : null,
-                  resolved: Boolean(entry.resolved) || Boolean(fx.chosenHalo),
-                  frustrated:
-                    Boolean(entry.frustrated) || Boolean(fx.haloFrustrated),
-                  chosenHalo: Boolean(fx.chosenHalo),
-                  chosenBlink: Boolean(fx.chosenBlink),
-                })
-              );
+                resolved: Boolean(entry.resolved) || Boolean(fx.chosenHalo),
+                frustrated:
+                  Boolean(entry.frustrated) || Boolean(fx.haloFrustrated),
+                tiring: Boolean(entry.tiring),
+                flipped: Boolean(entry.flipped),
+                chosenHalo: Boolean(fx.chosenHalo),
+                chosenBlink: Boolean(fx.chosenBlink),
+                selectable: Boolean(serviceSelectable),
+                onClick: serviceSelectable
+                  ? () => sendChoice([serviceOption])
+                  : null,
+              });
+              if (serviceSelectable) {
+                cardEl.classList.add("service-marker-choice");
+              }
+              layer.appendChild(cardEl);
             } else {
               layer.appendChild(buildCardBack(u.player));
             }
@@ -2557,6 +3074,78 @@
     return html;
   }
 
+  function deckKeyForReveal(reveal) {
+    return (
+      reveal.deck_key ||
+      (reveal.card && reveal.card.queue) ||
+      (Array.isArray(reveal.cards) && reveal.cards[0] && reveal.cards[0].queue) ||
+      "mauling"
+    );
+  }
+
+  function mountInfoRevealCards(cards, deckKey) {
+    const list = Array.isArray(cards) ? cards.filter(Boolean) : [];
+    if (!list.length) return;
+    const row = document.createElement("div");
+    row.className = "info-reveal-cards";
+    list.forEach((card) => {
+      const key = card.queue || deckKey || "mauling";
+      const el = document.createElement("div");
+      el.className = `queue-card face-up fancy-queue-card fancy-${key} info-reveal-card`;
+      fillFancyQueueCard(el, card, key);
+      row.appendChild(el);
+    });
+    mountSide(row);
+  }
+
+  function renderInfoReveal(snap) {
+    const reveal = snap && snap.info_reveal;
+    if (!reveal || !snap.awaiting_continue || snap.terminal) return false;
+
+    const title =
+      reveal.title ||
+      (reveal.reason === "mauling_pause"
+        ? t("ui.mauling.pause_title")
+        : reveal.reason === "resistance_loot"
+          ? t("deck.pillage")
+          : reveal.reason === "scout_selected"
+            ? t("ui.scout.selected_title", {
+                queue: queueLabel(reveal.deck_key || "resistance"),
+              })
+            : t("ui.scout.revealed_title"));
+
+    const box = $("playerPrompt");
+    if (box) {
+      box.classList.remove("hidden", "game-over-prompt");
+      $("playerPromptTitle").textContent = title;
+      const body = $("playerPromptBody");
+      const bits = [];
+      if (reveal.effect) {
+        bits.push(
+          `<p><strong>${escapeHtml(t("ui.mauling.effect_label"))}:</strong> ${colorizeLogHtml(
+            reveal.effect
+          )}</p>`
+        );
+      }
+      if (reveal.description && !reveal.effect) {
+        bits.push(`<p>${colorizeLogHtml(reveal.description)}</p>`);
+      } else if (reveal.description && reveal.effect) {
+        bits.push(`<p class="info-reveal-log">${colorizeLogHtml(reveal.description)}</p>`);
+      }
+      body.innerHTML = bits.join("") || "";
+    }
+
+    const cards = [];
+    if (reveal.card) cards.push(reveal.card);
+    if (Array.isArray(reveal.cards)) {
+      reveal.cards.forEach((c) => {
+        if (c && !cards.some((x) => x && x.id === c.id)) cards.push(c);
+      });
+    }
+    mountInfoRevealCards(cards, deckKeyForReveal(reveal));
+    return true;
+  }
+
   function renderContinuePanel(snap) {
     const panel = $("continuePanel");
     if (!panel) return;
@@ -2565,8 +3154,9 @@
     panel.classList.toggle("awaiting", awaiting);
     const hint = $("continueHint");
     const btn = $("continueBtn");
+    const showedReveal = awaiting ? renderInfoReveal(snap) : false;
     if (hint) {
-      if (awaiting) {
+      if (awaiting && !showedReveal) {
         const raw =
           snap.continue_hint ||
           ((snap.state && snap.state.log && snap.state.log.length)
@@ -2576,6 +3166,9 @@
           ? colorizeLogHtml(raw)
           : "Toiminto kirjattu lokiin. Klikkaa jatkaaksesi.";
         hint.classList.remove("hidden");
+      } else if (awaiting && showedReveal) {
+        hint.classList.add("hidden");
+        hint.textContent = "";
       } else {
         hint.classList.add("hidden");
         hint.textContent = "";
@@ -2629,6 +3222,10 @@
     if (!box || !panel) return;
     box.classList.remove("game-over-prompt");
     if (panel.classList.contains("hidden")) {
+      // Keep continue/info-reveal copy while the table is paused.
+      if (lastSnap && lastSnap.awaiting_continue && lastSnap.info_reveal) {
+        return;
+      }
       box.classList.add("hidden");
       $("playerPromptTitle").textContent = "";
       $("playerPromptBody").textContent = "";
@@ -2840,6 +3437,230 @@
 
     if (
       snap.pending.choicetype === CT.YES_NO &&
+      ["attack_take_from_deck", "mauling_take_from_deck"].includes(
+        (snap.pending.payload || {}).reason
+      )
+    ) {
+      const payload = snap.pending.payload || {};
+      const count = Number(payload.count) || 1;
+      const isMaul = payload.reason === "mauling_take_from_deck";
+      title.textContent =
+        snap.pending.description ||
+        t(isMaul ? "ui.mauling.take_from_deck" : "ui.attack.take_from_deck", {
+          n: count,
+        });
+      const hint = document.createElement("div");
+      hint.className = "hint rich";
+      const bits = [];
+      if (payload.rule) bits.push(`<p>${escapeHtml(payload.rule)}</p>`);
+      if (payload.mauling_name) {
+        bits.push(
+          `<p class="attack-draw-unit">${escapeHtml(payload.mauling_name)}` +
+            (payload.target ? ` → ${escapeHtml(String(payload.target))}` : "") +
+            `</p>`
+        );
+      } else if (payload.unit_type_label) {
+        bits.push(
+          `<p class="attack-draw-unit">${escapeHtml(payload.unit_type_label)}</p>`
+        );
+      }
+      bits.push(
+        `<p class="attack-keep-hint">${escapeHtml(
+          payload.keep_hint || t("ui.attack.take_hint")
+        )}</p>`
+      );
+      hint.innerHTML = bits.join("");
+      opts.appendChild(hint);
+      const actions = document.createElement("div");
+      actions.className = "choice-actions";
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.textContent = t("ui.attack.continue");
+      okBtn.addEventListener("click", () => sendChoice([0]));
+      actions.appendChild(okBtn);
+      mountSide(actions);
+      return;
+    }
+
+    if (
+      snap.pending.choicetype === CT.YES_NO &&
+      ["attack_confirm_damage", "mauling_confirm_damage", "attack_draw_mauling"].includes(
+        (snap.pending.payload || {}).reason
+      )
+    ) {
+      const payload = snap.pending.payload || {};
+      const isMaul = payload.reason === "mauling_confirm_damage";
+      const deckKey =
+        payload.reason === "attack_draw_mauling" ? "mauling" : "damage";
+      const applied = new Set(
+        Array.isArray(payload.applied_ids) ? payload.applied_ids : []
+      );
+      title.textContent =
+        snap.pending.description ||
+        (isMaul ? t("ui.mauling.confirm_damage") : t("ui.attack.confirm_damage"));
+      const hint = document.createElement("div");
+      hint.className = "hint rich";
+      const bits = [];
+      if (payload.rule) bits.push(`<p>${escapeHtml(payload.rule)}</p>`);
+      if (payload.mauling_name) {
+        bits.push(
+          `<p class="attack-draw-unit">${escapeHtml(payload.mauling_name)}` +
+            (payload.target ? ` → ${escapeHtml(String(payload.target))}` : "") +
+            `</p>`
+        );
+      } else if (payload.unit_type_label) {
+        bits.push(
+          `<p class="attack-draw-unit">${escapeHtml(payload.unit_type_label)}</p>`
+        );
+      }
+      bits.push(
+        `<p class="attack-keep-hint">${escapeHtml(
+          payload.keep_hint ||
+            (isMaul ? t("ui.mauling.applied_hint") : t("ui.attack.damage_only_hint"))
+        )}</p>`
+      );
+      hint.innerHTML = bits.join("");
+      opts.appendChild(hint);
+
+      const cards = Array.isArray(payload.cards) ? payload.cards : [];
+      if (cards.length) {
+        const row = document.createElement("div");
+        row.className = "attack-draw-cards";
+        cards.forEach((card) => {
+          const appliedCard =
+            card.applied || card.kept || applied.has(card.id);
+          const el = document.createElement("div");
+          el.className =
+            `queue-card face-up fancy-queue-card fancy-${deckKey} attack-draw-card` +
+            (appliedCard ? " is-kept" : " is-discarded");
+          fillFancyQueueCard(el, card, deckKey);
+          if (appliedCard) {
+            const mark = document.createElement("div");
+            mark.className = "attack-draw-kept-label";
+            mark.textContent = isMaul
+              ? t("ui.attack.damage")
+              : t("ui.attack.damage");
+            el.appendChild(mark);
+          }
+          row.appendChild(el);
+        });
+        mountSide(row);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "choice-actions";
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.textContent = t("ui.attack.continue");
+      okBtn.addEventListener("click", () => sendChoice([0]));
+      actions.appendChild(okBtn);
+      mountSide(actions);
+      return;
+    }
+
+    if (
+      snap.pending.choicetype === CT.CHOOSE_CARD &&
+      ["attack_assign_damage", "attack_assign_money"].includes(
+        (snap.pending.payload || {}).reason
+      )
+    ) {
+      const payload = snap.pending.payload || {};
+      const need = Number(snap.pending.num_choice) || 1;
+      const assignDamage = payload.reason === "attack_assign_damage";
+      title.textContent =
+        snap.pending.description ||
+        (assignDamage
+          ? t("ui.attack.pick_damage", { n: need })
+          : t("ui.attack.pick_money"));
+      const hint = document.createElement("div");
+      hint.className = "hint rich";
+      const rule =
+        payload.rule ||
+        (payload.unit_type === "panzer"
+          ? t("ui.attack.rule_panzer")
+          : t("ui.attack.rule_infantry"));
+      const unitLabel = payload.unit_type_label || payload.unit_type || "";
+      const keepHint =
+        payload.keep_hint ||
+        (assignDamage
+          ? t("ui.attack.assign_damage_hint")
+          : t("ui.attack.keep_hint"));
+      hint.innerHTML =
+        `<p>${escapeHtml(rule)}</p>` +
+        (unitLabel
+          ? `<p class="attack-draw-unit">${escapeHtml(unitLabel)}</p>`
+          : "") +
+        `<p class="attack-keep-hint">${escapeHtml(keepHint)}</p>`;
+      opts.appendChild(hint);
+
+      const cards = Array.isArray(payload.cards) ? payload.cards : [];
+      const options = Array.isArray(snap.pending.options)
+        ? snap.pending.options
+        : cards.map((c) => c.id);
+      if (!Array.isArray(payPicks)) payPicks = [];
+      payPicks = payPicks.filter((id) => options.includes(id));
+
+      const row = document.createElement("div");
+      row.className = "attack-draw-cards";
+      cards.forEach((card) => {
+        const cid = card.id;
+        const selected = payPicks.includes(cid);
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className =
+          "queue-card face-up fancy-queue-card fancy-damage attack-draw-card attack-pick-card" +
+          (selected ? " is-kept" : "");
+        fillFancyQueueCard(el, card, "damage");
+        if (selected) {
+          const mark = document.createElement("div");
+          mark.className = "attack-draw-kept-label";
+          mark.textContent = assignDamage
+            ? t("ui.attack.damage")
+            : t("ui.attack.kept");
+          el.appendChild(mark);
+        }
+        el.addEventListener("click", () => {
+          if (payPicks.includes(cid)) {
+            payPicks = payPicks.filter((id) => id !== cid);
+          } else if (need <= 1) {
+            payPicks = [cid];
+          } else if (payPicks.length < need) {
+            payPicks = [...payPicks, cid];
+          }
+          render(lastSnap);
+        });
+        row.appendChild(el);
+      });
+      mountSide(row);
+
+      const status = document.createElement("p");
+      status.className = "pick-status";
+      status.textContent = t("ui.scout.selected", {
+        have: payPicks.length,
+        need,
+      });
+      mountSide(status);
+
+      const actions = document.createElement("div");
+      actions.className = "choice-actions";
+      const okBtn = document.createElement("button");
+      okBtn.type = "button";
+      okBtn.textContent = t("ui.attack.continue");
+      okBtn.disabled = payPicks.length !== need;
+      okBtn.addEventListener("click", () => {
+        if (payPicks.length === need) {
+          const choice = [...payPicks];
+          payPicks = [];
+          sendChoice(choice);
+        }
+      });
+      actions.appendChild(okBtn);
+      mountSide(actions);
+      return;
+    }
+
+    if (
+      snap.pending.choicetype === CT.YES_NO &&
       (snap.pending.payload || {}).reason === "no_action"
     ) {
       const payload = snap.pending.payload || {};
@@ -2887,24 +3708,25 @@
       title.textContent = deckPick
         ? t("ui.scout.deck_pick_title", { queue: queueName })
         : "Valitse ryöstökortti";
-      const hint = document.createElement("p");
-      hint.className = "hint";
+      const hint = document.createElement("div");
+      hint.className = "hint rich";
       const cards = payload.pillage_cards || [];
-      hint.textContent = deckPick
+      const hintText = deckPick
         ? cards.length === 1
           ? `Napsauta korttia, joka menee ${queueName}jonoon.`
-          : t("ui.scout.deck_pick_hint", { queue: queueName })
+          : t("ui.scout.choose_from_drawn")
         : cards.length === 1
           ? "Napsauta ainoaa ryöstökorttia."
           : "Napsauta jonon ensimmäistä korttia tai mitä tahansa paljastettua korttia.";
+      hint.innerHTML = `<p>${escapeHtml(hintText)}</p>`;
       opts.appendChild(hint);
       const row = document.createElement("div");
-      row.className = "card-row pillage-choices";
+      row.className = "card-row pillage-choices info-reveal-cards";
       cards.forEach((c, idx) => {
         const el = document.createElement("button");
         el.type = "button";
         if (c.visible) {
-          el.className = "queue-card face-up pillage-choice";
+          el.className = `queue-card face-up pillage-choice fancy-queue-card fancy-${queueKey}`;
           fillFancyQueueCard(el, c, queueKey);
         } else {
           el.className = "queue-card face-down pillage-choice";
@@ -2913,7 +3735,9 @@
         el.addEventListener("click", () => sendChoice([c.id]));
         row.appendChild(el);
       });
-      opts.appendChild(row);
+      // Deck picks and multi-card choices live in the info panel.
+      if (deckPick || cards.length > 1) mountSide(row);
+      else opts.appendChild(row);
       return;
     }
 
@@ -3143,6 +3967,72 @@
       return;
     }
 
+    if (isServiceMarkerPick(snap)) {
+      const payload = snap.pending.payload || {};
+      const need = Number(payload.count || snap.pending.num_choice || 1) || 1;
+      title.textContent =
+        need === 1 ? t("ui.service.pick_marker") : t("ui.service.pick_markers", { n: need });
+      const hint = document.createElement("p");
+      hint.className = "hint";
+      hint.textContent = t("ui.service.pick_hint");
+      opts.appendChild(hint);
+      const markers = Array.isArray(payload.markers) ? payload.markers : [];
+      const row = document.createElement("div");
+      row.className = "service-marker-options";
+      markers.forEach((m) => {
+        const opt = Number(m.option != null ? m.option : m.index);
+        if (m.kind === "damage" || m.damage_face === "T") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className =
+            "action-marker-strip is-tired damage-tire-strip service-marker-choice";
+          btn.title = "Väsymys (T)";
+          btn.innerHTML =
+            `<span class="corner-mark symbol-tired" aria-hidden="true"></span>`;
+          btn.addEventListener("click", () => sendChoice([opt]));
+          row.appendChild(btn);
+          return;
+        }
+        if (m.kind === "old_action") {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className =
+            "action-marker-strip is-tired service-marker-choice" +
+            (m.flipped ? " is-influence" : "");
+          btn.title = m.flipped ? "päihtynyt / Väsymys" : "Väsymys";
+          const dot = document.createElement("span");
+          dot.className =
+            "corner-mark " + (m.flipped ? "symbol-influence" : "symbol-tired");
+          dot.setAttribute("aria-hidden", "true");
+          btn.appendChild(dot);
+          btn.addEventListener("click", () => sendChoice([opt]));
+          row.appendChild(btn);
+          return;
+        }
+        const cid = m.card_id;
+        if (!cats[String(cid)]) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "plain-opt secondary";
+          btn.textContent = `#${cid} ${m.names || ""}`;
+          btn.addEventListener("click", () => sendChoice([opt]));
+          row.appendChild(btn);
+          return;
+        }
+        row.appendChild(
+          buildActionCard(cats[String(cid)], {
+            compact: true,
+            selectable: true,
+            tiring: true,
+            flipped: Boolean(m.flipped),
+            onClick: () => sendChoice([opt]),
+          })
+        );
+      });
+      opts.appendChild(row);
+      return;
+    }
+
     if (isSingleCardPick(snap)) {
       const reason = (snap.pending.payload || {}).reason;
       const waiting = /WAIT/i.test(snap.pending.description || "");
@@ -3175,14 +4065,28 @@
     return `<span class="pile-count">${Number(n) || 0} korttia</span>`;
   }
 
-  function makePileBox(kind, label, count) {
-    const pile = document.createElement("div");
-    pile.className = `pile-box ${kind}`;
+  function makePileBox(kind, label, count, { clickable = false, onClick = null } = {}) {
+    const pile = document.createElement(clickable ? "button" : "div");
+    if (clickable) pile.type = "button";
+    pile.className = `pile-box ${kind}` + (clickable ? " pile-box-clickable" : "");
     pile.innerHTML =
       `<span class="pile-kind">${kind === "discard" ? "Poisto" : "Pakka"}</span>` +
       `<span class="pile-name">${escapeHtml(label || "")}</span>` +
       pileCountHtml(count);
+    if (clickable && typeof onClick === "function") {
+      pile.addEventListener("click", onClick);
+    }
     return pile;
+  }
+
+  function damageDeckTakePending(snap) {
+    const p = snap && snap.pending;
+    if (!p || p.choicetype !== CT.YES_NO) return null;
+    const reason = (p.payload || {}).reason;
+    if (reason === "attack_take_from_deck" || reason === "mauling_take_from_deck") {
+      return p.payload || {};
+    }
+    return null;
   }
 
   function renderActionDeck(snap) {
@@ -3230,8 +4134,27 @@
       const rowEl = document.createElement("div");
       rowEl.className = `deck-row deck-key-${row.key || "unknown"}`;
 
+      const takePayload =
+        row.key === "damage" ? damageDeckTakePending(snap) : null;
       rowEl.appendChild(makePileBox("discard", row.label, row.discard));
-      rowEl.appendChild(makePileBox("draw", row.label, row.deck));
+      rowEl.appendChild(
+        makePileBox("draw", row.label, row.deck, {
+          clickable: Boolean(takePayload),
+          onClick: takePayload
+            ? () => sendChoice([0])
+            : null,
+        })
+      );
+      if (takePayload) {
+        rowEl.classList.add("deck-row-take-active");
+      }
+
+      // Damage/money has no queue — piles only, pinned above the other rows.
+      if (row.key === "damage") {
+        rowEl.classList.add("deck-row-piles-only");
+        el.appendChild(rowEl);
+        return;
+      }
 
       // Queue: render back→front so index 0 (front) is rightmost
       const track = document.createElement("div");
@@ -3604,6 +4527,16 @@
     const topPp = maxAmong(players, (p) => p.promotion_points);
     const topRound = maxAmong(players, (p) => p.cash_this_round);
     const topCash = maxAmong(players, (p) => p.total_cash);
+    const poolSize = Number((snap.state || {}).promotion_pool) || 0;
+    const poolLeft = Number((snap.state || {}).promotion_pool_remaining);
+    if (poolSize > 0) {
+      const poolEl = document.createElement("div");
+      poolEl.className = "info-promotion-pool";
+      poolEl.textContent = t("ui.promotion_pool", {
+        n: Number.isFinite(poolLeft) ? poolLeft : poolSize,
+      });
+      box.appendChild(poolEl);
+    }
     players.forEach((p) => {
       const cards = Number(p.card_count) || 0;
       const pp = Number(p.promotion_points) || 0;
@@ -3618,6 +4551,7 @@
       const color = playerColorName(p.number);
       const hi = (value, top) =>
         top > 0 && value === top ? " info-stat-high" : "";
+      const moneyCards = Array.isArray(p.money_cards) ? p.money_cards : [];
       div.innerHTML =
         `<div class="info-player-head">` +
         `<span class="info-player-swatch" aria-hidden="true"></span>` +
@@ -3631,6 +4565,27 @@
         `<div class="info-stat${hi(pp, topPp)}"><span class="info-stat-label">Ylennyspisteet:</span> <strong>${pp}</strong></div>` +
         `<div class="info-stat${hi(total, topCash)}"><span class="info-stat-label">Kassa:</span> <strong>${escapeHtml(formatCash(total))}</strong></div>` +
         `</div>`;
+      if (moneyCards.length) {
+        const tokens = document.createElement("div");
+        tokens.className = "info-money-tokens";
+        tokens.innerHTML = `<div class="info-money-tokens-label">${escapeHtml(
+          t("ui.money_tokens")
+        )}</div>`;
+        const row = document.createElement("div");
+        row.className = "info-money-token-row";
+        moneyCards.forEach((card) => {
+          const isDamage =
+            card && card.damage != null && card.cash != null && !card.effect;
+          const el = document.createElement("div");
+          el.className =
+            "queue-card face-up fancy-queue-card money-token-card" +
+            (isDamage ? " fancy-damage" : " fancy-mauling");
+          fillFancyQueueCard(el, card, isDamage ? "damage" : "mauling");
+          row.appendChild(el);
+        });
+        tokens.appendChild(row);
+        div.appendChild(tokens);
+      }
       box.appendChild(div);
     });
   }
@@ -3752,8 +4707,9 @@
 
     renderConvoy(snap);
     renderHand(snap);
-    renderContinuePanel(snap);
+    // Choice first (clears side mounts), then continue/info reveals fill the panel.
     if (!keepPicks) renderChoicePanel(snap);
+    renderContinuePanel(snap);
     syncPlayerPrompt();
 
     renderInfoPlayers(snap);
