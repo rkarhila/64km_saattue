@@ -268,10 +268,17 @@ def flatten_observation(obs: dict[str, Any], agent_index: int, num_players: int)
     row_by_key = {
         r.get("key"): r for r in rows if isinstance(r, dict) and r.get("key")
     }
+    # Combined event queue pads into the legacy resistance block; pillage/mauling stay empty.
+    event_row = row_by_key.get("event") or row_by_key.get("resistance") or {}
     content_slots: dict[str, list[tuple[int | None, bool]]] = {}
     officer_pairs: list[tuple[dict[str, Any] | None, bool]] = []
     for key in ("resistance", "pillage", "mauling", "officer"):
-        row = row_by_key.get(key) or {}
+        if key == "resistance":
+            row = event_row
+        elif key == "officer":
+            row = row_by_key.get("officer") or {}
+        else:
+            row = {}
         counts, slots, _visible_ids = _queue_entries(row.get("queue"))
         _append(
             parts,
@@ -286,8 +293,10 @@ def flatten_observation(obs: dict[str, Any], agent_index: int, num_players: int)
                     officer_pairs.append((entry, True))
                 else:
                     officer_pairs.append((None, False))
+        elif key == "resistance":
+            content_slots["event"] = slots
         else:
-            content_slots[key] = slots
+            content_slots[key] = []
 
     choice = obs.get("choice")
     opt_feats, opt_mask, n_pick, ordered, ctype = encode_choice_options(choice)
@@ -398,15 +407,23 @@ def fill_observation(
     out[i] = len(own_cards) / MAX_HAND
     i += 1
 
-    queues = (
-        ("resistance", engine.resistance_deck, engine.resistance_queue),
-        ("pillage", engine.pillage_deck, engine.pillage_queue),
-        ("mauling", engine.mauling_deck, engine.mauling_queue),
-        ("officer", engine.officer_deck, engine.officer_queue),
-    )
+    # Combined event queue pads into the legacy resistance block; pillage/mauling stay empty.
     content_slots: dict[str, list[tuple[int | None, bool]]] = {}
     officer_pairs: list[tuple[dict[str, Any] | None, bool]] = []
-    for key, deck, queue in queues:
+    event_deck = engine.event_deck
+    event_queue = engine.event_queue
+    for key in ("resistance", "pillage", "mauling", "officer"):
+        if key == "resistance":
+            deck, queue = event_deck, event_queue
+        elif key == "officer":
+            deck, queue = engine.officer_deck, engine.officer_queue
+        else:
+            deck = queue = None
+        if deck is None or queue is None:
+            out[i : i + 5] = 0.0
+            i += 5
+            content_slots[key] = []
+            continue
         deck_n, discard_n = deck.get_sizes()
         out[i] = deck_n / 40.0
         out[i + 1] = discard_n / 40.0
@@ -420,18 +437,22 @@ def fill_observation(
                 slots.append((int(card_id), True))
                 if key == "officer":
                     described = deck.describe(card_id)
-                    officer_pairs.append((described if isinstance(described, dict) else None, True))
+                    officer_pairs.append(
+                        (described if isinstance(described, dict) else None, True)
+                    )
             else:
                 hidden += 1
-                slots.append((None, False))
+                slots.append((int(card_id), False))
                 if key == "officer":
                     officer_pairs.append((None, False))
         out[i] = n / 10.0
         out[i + 1] = hidden / 10.0
         out[i + 2] = (n - hidden) / 10.0
         i += 3
-        if key != "officer":
-            content_slots[key] = slots
+        if key == "resistance":
+            content_slots["event"] = slots
+        elif key != "officer":
+            content_slots[key] = []
 
     pending = engine._pending
     show = pending is not None and pending.player_id == f"player_{agent_index}"

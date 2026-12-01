@@ -1299,6 +1299,25 @@ class Resistance:
             return None
         return self.attack()
 
+    def eor_strike(self) -> str | None:
+        """End-of-round resistance strike (surviving or freshly advanced)."""
+        if not self.active or not self.name:
+            return None
+        # Prefer the dedicated resistance attack; fall back to ambush stats.
+        damage_raw = str(self.resistance_damage or self.ambush_damage or "0")
+        saved_ambush = self.ambush_damage
+        saved_attack = self.attack_category
+        try:
+            self.ambush_damage = damage_raw
+            if str(damage_raw).isdigit():
+                self.attack_category = int(damage_raw)
+            elif self.resistance_attack_category:
+                self.attack_category = int(self.resistance_attack_category)
+            return self.attack()
+        finally:
+            self.ambush_damage = saved_ambush
+            self.attack_category = saved_attack
+
     def attack(self) -> str:
         """
         Ambush the convoy. Can be "reorder" or printed flat damage.
@@ -1342,8 +1361,8 @@ class Resistance:
         from .actions import mauling_target_units, unit_log_label
         try:
             targets = mauling_target_units(self.engine.convoy, self.ambush_target)
-        except ValueError:
-            # Multi-zone ambush strings such as "AB" are not a single selector.
+        except (ValueError, KeyError):
+            # Multi-zone ambush strings such as "AB"/"ABC" are not a single selector.
             targets = []
             for char in self.ambush_target:
                 if char in "ABCE":
@@ -1385,27 +1404,47 @@ class Resistance:
         )
 
     def distribute_loot(self) -> list[str]:
-        """Move this card's loot into the pillage queue. Returns the card names."""
+        """Inject pillage-kind loot into the event queue ahead of resistance."""
         if self.engine is None or self.loot <= 0:
             return []
-        from . import config
+        from .cards import EVENT_KIND_PILLAGE, event_kind
 
-        face_up = bool(config.PILLAGE_QUEUE_FACE_UP)
+        engine = self.engine
         names: list[str] = []
         views: list[dict] = []
+        skipped: list[int] = []
+        insert_at = engine.current_resistance_index()
+        if insert_at is None:
+            insert_at = len(engine.event_queue)
+
         for _ in range(self.loot):
-            if not self.engine.pillage_deck.deck:
+            drawn = None
+            while engine.event_deck.deck or engine.event_deck.discard:
+                try:
+                    card_id = engine.event_deck.get_card()
+                except RuntimeError:
+                    break
+                if event_kind(card_id) == EVENT_KIND_PILLAGE:
+                    drawn = card_id
+                    break
+                skipped.append(card_id)
+            if drawn is None:
                 break
-            card_id = self.engine.pillage_deck.get_card()
-            self.engine.pillage_queue.put_card(card_id, visible=face_up)
-            name = self.engine.pillage_deck.get_name(card_id) or str(card_id)
+            engine.event_queue.cards_and_visibilities.insert(
+                insert_at, [drawn, True]
+            )
+            insert_at += 1
+            name = engine.event_deck.get_name(drawn) or str(drawn)
             names.append(name)
-            desc = self.engine.pillage_deck.describe(card_id)
+            desc = engine.event_deck.describe(drawn)
             view = dict(desc) if isinstance(desc, dict) else {"name": name}
-            view["id"] = card_id
-            view["visible"] = face_up
+            view["id"] = drawn
+            view["visible"] = True
             views.append(view)
-        self.engine.last_loot_cards = views
+
+        for card_id in reversed(skipped):
+            engine.event_deck.return_card(card_id)
+        engine.last_loot_cards = views
         return names
 
     def _ambush_target_label(self) -> str:

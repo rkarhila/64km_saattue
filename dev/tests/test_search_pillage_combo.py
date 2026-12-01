@@ -1,7 +1,12 @@
-"""search_pillage_combo officer discard: search then pillage immediately."""
+"""search_pillage_combo officer discard: scout batch then pillage any."""
 
 from sixtyfivekmconvoy.core import actions as action_mod
-from sixtyfivekmconvoy.core.cards import OFFICER_CATALOG
+from sixtyfivekmconvoy.core.cards import (
+    EVENT_KIND_PILLAGE,
+    EVENT_KIND_RESISTANCE,
+    OFFICER_CATALOG,
+    event_id_for,
+)
 from sixtyfivekmconvoy.core.constants import ActionName, ChoiceType
 from sixtyfivekmconvoy.core.engine import GameEngine
 from sixtyfivekmconvoy.core.models import UnitType
@@ -29,14 +34,14 @@ def test_search_pillage_combo_not_unimplemented():
     assert ActionName.SEARCH_PILLAGE_COMBO not in ActionName.UNIMPLEMENTED
 
 
-def test_search_pillage_combo_legal_with_empty_pillage_queue():
+def test_search_pillage_combo_legal_before_scout():
     engine = GameEngine()
     engine.reset(num_players=2, seed=8)
     _seat(engine)
     unit = next(u for u in engine.convoy.units if u.unittype == UnitType.INFANTRY)
     officer, face = _combo_face()
     unit.officers = [officer]
-    assert len(engine.pillage_queue) == 0
+    assert not engine.has_scouted_next()
     assert action_mod.why_action_impossible(engine, unit.index(), face) == []
 
 
@@ -50,24 +55,28 @@ def test_resolve_search_pillage_combo_searches_then_pillages():
     unit.officers = [officer]
     player = unit.player
     cash_before = player.total_cash
-    assert len(engine.pillage_queue) == 0
+
+    # Seed a known pillage into the pending prefix so the combo can loot after scout.
+    loot = event_id_for(EVENT_KIND_PILLAGE, 3)
+    res = event_id_for(EVENT_KIND_RESISTANCE, 19)
+    engine.event_queue.cards_and_visibilities = [[loot, True], [res, True]]
+    # Put a second resistance near the top of the deck so scout finishes quickly.
+    next_res = event_id_for(EVENT_KIND_RESISTANCE, 0)
+    engine.event_deck.deck = [next_res] + [
+        cid for cid in engine.event_deck.deck if cid != next_res
+    ]
 
     gen = action_mod.resolve_action(engine, unit.index(), face, -1)
-
-    # 1) Search with empty queue → draw N from pillage deck, pick one face-up.
     req = next(gen)
     assert req.choicetype == ChoiceType.CHOOSE_PILLAGE_CARD
-    assert req.payload.get("reason") == "scout_deck_pick"
-    assert req.payload.get("queue") == "pillage"
-    keep = req.options[0]
-
-    # 2) The kept card is the only pillage choice, so a sober unit takes it.
+    assert loot in req.options
     try:
-        gen.send([keep])
+        gen.send([loot])
         raise AssertionError("expected StopIteration")
     except StopIteration as stop:
         summary = stop.value
 
-    assert "ryöstö" in summary or "ei saalista" in summary
+    assert "ryöstö" in summary or "ei saalista" in summary or "loot" in summary.lower()
     assert officer not in unit.officers
     assert player.total_cash >= cash_before
+    assert engine.has_scouted_next()

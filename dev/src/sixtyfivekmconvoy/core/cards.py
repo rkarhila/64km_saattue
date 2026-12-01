@@ -247,6 +247,8 @@ class CardQueue:
                     desc = None
                 entry["detail"] = queue_card_detail(desc)
                 if isinstance(desc, dict):
+                    if desc.get("kind"):
+                        entry["kind"] = desc["kind"]
                     if "effect" in desc:
                         entry["effect"] = desc["effect"]
                     if desc.get("formations"):
@@ -1147,3 +1149,118 @@ _HIT_DATA = load_hit_data()
 HIT_DECKS = _HIT_DATA["decks"] if _HIT_DATA["mode"] == "legacy" else {}
 DAMAGE_CATALOG = _HIT_DATA["catalog"] if _HIT_DATA["mode"] == "unified" else {}
 HIT_DECK_MODE = _HIT_DATA["mode"]
+
+# ---------------------------------------------------------------------------
+# Combined event deck (resistance + mauling + pillage)
+# Source CSV ids overlap, so event ids are namespaced.
+# ---------------------------------------------------------------------------
+
+EVENT_KIND_RESISTANCE = "resistance"
+EVENT_KIND_MAULING = "mauling"
+EVENT_KIND_PILLAGE = "pillage"
+
+EVENT_ID_BASE = {
+    EVENT_KIND_RESISTANCE: 10_000,
+    EVENT_KIND_MAULING: 20_000,
+    EVENT_KIND_PILLAGE: 30_000,
+}
+
+
+def event_id_for(kind: str, source_id: int) -> int:
+    if kind not in EVENT_ID_BASE:
+        raise ValueError(f"Unknown event kind {kind}")
+    return EVENT_ID_BASE[kind] + int(source_id)
+
+
+def parse_event_id(event_id: int) -> tuple[str, int]:
+    eid = int(event_id)
+    for kind, base in EVENT_ID_BASE.items():
+        if base <= eid < base + 10_000:
+            return kind, eid - base
+    raise ValueError(f"Not an event card id: {event_id}")
+
+
+@dataclass
+class EventCard:
+    """Unified table card with a kind tag and the original catalog payload."""
+
+    event_id: int
+    kind: str
+    source_id: int
+    payload: Any
+
+    @property
+    def name(self) -> str:
+        return getattr(self.payload, "name", None) or str(self.source_id)
+
+    @property
+    def formations(self) -> dict:
+        return getattr(self.payload, "formations", {}) or {}
+
+    @property
+    def starting(self) -> bool:
+        return bool(getattr(self.payload, "starting", False))
+
+    @property
+    def min_players(self) -> int:
+        return int(getattr(self.payload, "min_players", 2) or 2)
+
+    def describe(self) -> dict:
+        raw = self.payload.describe() if hasattr(self.payload, "describe") else {}
+        data = dict(raw) if isinstance(raw, dict) else {"value": raw}
+        data["kind"] = self.kind
+        data["source_id"] = self.source_id
+        data["id"] = self.event_id
+        if "name" not in data:
+            data["name"] = self.name
+        return data
+
+    def attack_damage(self) -> int | str:
+        if hasattr(self.payload, "attack_damage"):
+            return self.payload.attack_damage()
+        return 0
+
+    def attack_damage_rank(self) -> int:
+        if hasattr(self.payload, "attack_damage_rank"):
+            return self.payload.attack_damage_rank()
+        dmg = self.attack_damage()
+        return -1 if dmg == "T" else int(dmg or 0)
+
+
+def build_event_catalog() -> dict[int, EventCard]:
+    catalog: dict[int, EventCard] = {}
+    for kind, source in (
+        (EVENT_KIND_RESISTANCE, RESISTANCE_CATALOG),
+        (EVENT_KIND_MAULING, MAULING_CATALOG),
+        (EVENT_KIND_PILLAGE, PILLAGE_CATALOG),
+    ):
+        for source_id, payload in source.items():
+            eid = event_id_for(kind, source_id)
+            catalog[eid] = EventCard(
+                event_id=eid,
+                kind=kind,
+                source_id=int(source_id),
+                payload=payload,
+            )
+    return catalog
+
+
+EVENT_CATALOG = build_event_catalog()
+
+
+def event_kind(event_id: int, catalog: dict[int, EventCard] | None = None) -> str:
+    cat = catalog if catalog is not None else EVENT_CATALOG
+    card = cat.get(int(event_id))
+    if card is not None and getattr(card, "kind", None):
+        return str(card.kind)
+    try:
+        return parse_event_id(event_id)[0]
+    except ValueError:
+        # Test doubles may inject raw resistance/mauling/pillage payloads.
+        if hasattr(card, "effect") and hasattr(card, "starting"):
+            return EVENT_KIND_RESISTANCE
+        if hasattr(card, "reward"):
+            return EVENT_KIND_PILLAGE
+        if hasattr(card, "effect") or hasattr(card, "attack_damage"):
+            return EVENT_KIND_MAULING
+        raise

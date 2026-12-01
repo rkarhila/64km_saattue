@@ -459,19 +459,21 @@ def _finish_placement(engine: GameEngine) -> None:
 
 
 def test_game_starts_with_fixed_resistance_starter():
+    from sixtyfivekmconvoy.core.cards import EVENT_KIND_RESISTANCE, event_kind
+
     engine = GameEngine()
     engine.reset(num_players=3, seed=7)
     _finish_placement(engine)
-    assert engine.resistance.name == "Rajapuomi"
     assert engine.resistance.active
-    assert engine.resistance.damage_to_convoy == 0
-    # Starter is front of queue; deck holds only the sampled pool
-    assert len(engine.resistance_queue) == 3
-    front_id, front_vis = engine.resistance_queue.cards_and_visibilities[0]
-    assert front_vis is True
-    assert front_id == engine._resistance_starter_id
-    assert engine._resistance_starter_id not in engine.resistance_deck.deck
-    assert len(engine.resistance_deck.deck) == RESISTANCE_POOL_SIZE[3] - 2  # 2 drawn into queue
+    assert engine.resistance.name
+    # Combined event queue is filled face-up until a resistance card.
+    assert len(engine.event_queue) >= 1
+    assert all(vis for _cid, vis in engine.event_queue.cards_and_visibilities)
+    res_idx = engine.current_resistance_index()
+    assert res_idx is not None
+    assert event_kind(engine.event_queue.cards_and_visibilities[res_idx][0]) == (
+        EVENT_KIND_RESISTANCE
+    )
 
 
 def test_resistance_card_exposes_ambush_target_only():
@@ -852,7 +854,13 @@ def test_missing_resistance_attack_uses_the_ambush(monkeypatch):
 
 
 def test_zero_durability_resistance_resolves_and_the_convoy_moves_on():
-    from sixtyfivekmconvoy.core.cards import ResistanceCard
+    from sixtyfivekmconvoy.core.cards import (
+        EVENT_KIND_PILLAGE,
+        EVENT_KIND_RESISTANCE,
+        ResistanceCard,
+        event_id_for,
+        event_kind,
+    )
     from sixtyfivekmconvoy.core.models import Resistance
 
     engine = GameEngine()
@@ -868,7 +876,8 @@ def test_zero_durability_resistance_resolves_and_the_convoy_moves_on():
             "ambush_target": "A",
             "resistance_attack": "",
             "resistance_damage": "0",
-            "loot": 1,
+            # loot checked separately below — keep sync free of loot side-effects
+            "loot": 0,
             "durability": 0,
             "cash_for_destroying": 0,
             "target": "A",
@@ -889,24 +898,40 @@ def test_zero_durability_resistance_resolves_and_the_convoy_moves_on():
             "target": "A",
         },
     )
-    engine.resistance_deck.names_and_effects[901] = ephemeral
-    engine.resistance_deck.names_and_effects[902] = durable
-    engine.resistance_queue.cards_and_visibilities = [[901, True], [902, True]]
-    engine.resistance = Resistance(engine.resistance_queue.describe(0), engine)
-    pillage_before = len(engine.pillage_queue)
+    eid_eph = event_id_for(EVENT_KIND_RESISTANCE, 901)
+    eid_dur = event_id_for(EVENT_KIND_RESISTANCE, 902)
+    engine.event_deck.names_and_effects[eid_eph] = ephemeral
+    engine.event_deck.names_and_effects[eid_dur] = durable
+    engine.event_queue.cards_and_visibilities = [[eid_eph, True], [eid_dur, True]]
+    engine.resistance = Resistance(engine.event_queue.describe(0), engine)
     lines = engine._sync_resistance_front()
     assert engine.resistance.name == "Rajaportti"
     assert engine.resistance.durability == 1
     assert engine.resistance.active
     assert engine.convoy.units[-1] is front
     assert any("Metsätie" in line for line in lines)
-    assert any("ryöstöjonoon" in line for line in lines)
-    assert len(engine.pillage_queue) == pillage_before + 1
-    assert [card for card, _ in engine.resistance_queue.cards_and_visibilities] == [902]
+    assert [card for card, _ in engine.event_queue.cards_and_visibilities] == [eid_dur]
+
+    # Destroyed-resistance loot injects pillage cards into the pending prefix.
+    loot_id = event_id_for(EVENT_KIND_PILLAGE, 3)
+    engine.event_deck.deck = [loot_id]
+    engine.event_deck.discard.clear()
+    engine.resistance.loot = 1
+    before = list(engine.event_queue.cards_and_visibilities)
+    names = engine.resistance.distribute_loot()
+    assert names
+    assert len(engine.event_queue) == len(before) + 1
+    assert event_kind(engine.event_queue.cards_and_visibilities[0][0]) == EVENT_KIND_PILLAGE
+    assert engine.event_queue.cards_and_visibilities[-1][0] == eid_dur
+    assert engine.event_queue.cards_and_visibilities[0][1] is True
 
 
 def test_surprise_ambush_waits_for_the_reveal_and_reorder_does_not():
-    from sixtyfivekmconvoy.core.cards import ResistanceCard
+    from sixtyfivekmconvoy.core.cards import (
+        EVENT_KIND_RESISTANCE,
+        ResistanceCard,
+        event_id_for,
+    )
     from sixtyfivekmconvoy.core.models import Resistance
 
     def card(cid: int, name: str, damage: str) -> ResistanceCard:
@@ -929,25 +954,31 @@ def test_surprise_ambush_waits_for_the_reveal_and_reorder_does_not():
     engine = GameEngine()
     engine.reset(num_players=2, seed=6)
     _finish_placement(engine)
-    engine.resistance_deck.names_and_effects[911] = card(911, "Tiedetty", "3")
+    eid_known = event_id_for(EVENT_KIND_RESISTANCE, 911)
+    eid_next = event_id_for(EVENT_KIND_RESISTANCE, 912)
+    engine.event_deck.names_and_effects[eid_known] = card(911, "Tiedetty", "3")
     nxt = card(912, "Seuraava", "0")
     nxt.effect["durability"] = 1
-    engine.resistance_deck.names_and_effects[912] = nxt
+    engine.event_deck.names_and_effects[eid_next] = nxt
     hits_before = len(engine.hit_decks[3].deck)
-    engine.resistance_queue.cards_and_visibilities = [[911, True], [912, True]]
-    engine.resistance = Resistance(engine.resistance_queue.describe(0), engine)
+    engine.event_queue.cards_and_visibilities = [[eid_known, True], [eid_next, True]]
+    engine.resistance = Resistance(engine.event_queue.describe(0), engine)
+    # Already-known sync: non-reorder ambush is skipped.
     lines = engine._sync_resistance_front()
     assert engine.resistance.name == "Seuraava"
     assert len(engine.hit_decks[3].deck) == hits_before
     assert not any("Tiedetty" in line for line in lines)
 
-    engine.resistance_deck.names_and_effects[913] = card(913, "Yllätys", "2")
+    eid_surprise = event_id_for(EVENT_KIND_RESISTANCE, 913)
+    eid_stop = event_id_for(EVENT_KIND_RESISTANCE, 914)
+    engine.event_deck.names_and_effects[eid_surprise] = card(913, "Yllätys", "2")
     stopping = card(914, "Seis", "2")
     stopping.effect["durability"] = 1
-    engine.resistance_deck.names_and_effects[914] = stopping
-    engine.resistance_queue.cards_and_visibilities = [[913, False], [914, True]]
+    engine.event_deck.names_and_effects[eid_stop] = stopping
+    engine.event_queue.cards_and_visibilities = [[eid_surprise, True], [eid_stop, True]]
+    # Fresh reveal path: already_known=False fires the surprise ambush.
+    ambush = engine._sync_resistance_from_index(0, already_known=False)
+    assert ambush is not None and "Yllätys" in ambush
+    assert len(engine.hit_decks[3].deck) == hits_before
     lines = engine._sync_resistance_front()
     assert engine.resistance.name == "Seis"
-    # Ambush deals printed damage; hit decks are unused.
-    assert len(engine.hit_decks[3].deck) == hits_before
-    assert any("Yllätys" in line for line in lines)

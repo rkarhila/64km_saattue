@@ -40,7 +40,10 @@ def _seat(engine: GameEngine, count: int = 3) -> list[Unit]:
 
 
 def _show_mauling(engine: GameEngine, card_id: int, *, visible: bool) -> None:
-    engine.mauling_queue.cards_and_visibilities.insert(0, [card_id, visible])
+    from sixtyfivekmconvoy.core.cards import EVENT_KIND_MAULING, event_id_for
+
+    eid = event_id_for(EVENT_KIND_MAULING, card_id)
+    engine.event_queue.cards_and_visibilities.insert(0, [eid, visible])
 
 
 def _kinds(engine: GameEngine) -> list[str]:

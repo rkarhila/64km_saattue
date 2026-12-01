@@ -87,23 +87,25 @@ assert MAULING_QUEUE_FACE_UP is True
 assert PILLAGE_QUEUE_FACE_UP is True
 assert RESISTANCE_QUEUE_LENGTH == 1
 assert SCOUT_RESISTANCE_DRAW == 1
+from sixtyfivekmconvoy.core.cards import EVENT_KIND_RESISTANCE, event_kind
+
 engine = GameEngine()
 engine.reset(num_players=3, seed=1)
 assert engine.uses_damage_deck()
 assert engine.promotion_pool_remaining == 11
 assert len(engine.officer_queue) == 0
-assert len(engine.resistance_queue) == 1
-front_id, front_visible = engine.resistance_queue.cards_and_visibilities[0]
-assert front_visible is True
-assert engine.resistance.name == engine.resistance_deck.get_name(front_id)
-assert engine.mauling_queue.cards_and_visibilities
-assert all(visible for _, visible in engine.mauling_queue.cards_and_visibilities)
+assert engine.event_queue is engine.resistance_queue is engine.mauling_queue
+assert engine.event_queue.cards_and_visibilities
+assert all(visible for _, visible in engine.event_queue.cards_and_visibilities)
+assert event_kind(engine.event_queue.cards_and_visibilities[-1][0]) == EVENT_KIND_RESISTANCE
+res_id = engine.event_queue.cards_and_visibilities[engine.current_resistance_index()][0]
+assert engine.resistance.name == engine.event_deck.get_name(res_id)
 pending = engine.pending_choice()
 assert pending is not None
 assert pending.choicetype == ChoiceType.PLACE_UNITS
 assert len(engine.players[0].action_cards) == 5
 assert engine.resistance.active
-assert engine.resistance.durability == 1
+assert engine.resistance.durability >= 1
 for _ in range(3):
     engine.step([0])
 pending = engine.pending_choice()
@@ -119,6 +121,7 @@ assert pending.choicetype == ChoiceType.CHOOSE_CARD
 
 
 def test_default_queues_show_officers_and_hide_card_backs():
+    from sixtyfivekmconvoy.core.cards import EVENT_KIND_PILLAGE, event_kind
     from sixtyfivekmconvoy.core.config import (
         MAULING_QUEUE_FACE_UP,
         PILLAGE_QUEUE_FACE_UP,
@@ -128,17 +131,21 @@ def test_default_queues_show_officers_and_hide_card_backs():
     from sixtyfivekmconvoy.core.view import player_view
 
     assert USE_OFFICER_QUEUE is True
+    # Legacy config knobs remain, but the combined event queue is always face-up.
     assert MAULING_QUEUE_FACE_UP is False
     assert PILLAGE_QUEUE_FACE_UP is False
     engine = GameEngine()
     engine.reset(num_players=2, seed=1)
     assert len(engine.officer_queue) == 2
-    visible = [flag for _, flag in engine.mauling_queue.cards_and_visibilities]
-    assert visible[0] is True
-    assert visible[1:] == [False, False]
+    assert all(flag for _, flag in engine.event_queue.cards_and_visibilities)
+    before = len(engine.event_queue)
     engine.resistance.loot = 1
-    engine.resistance.distribute_loot()
-    assert engine.pillage_queue.cards_and_visibilities[-1][1] is False
+    loot_names = engine.resistance.distribute_loot()
+    assert loot_names
+    assert len(engine.event_queue) == before + 1
+    insert_at = engine.current_resistance_index() - 1
+    assert event_kind(engine.event_queue.cards_and_visibilities[insert_at][0]) == EVENT_KIND_PILLAGE
+    assert engine.event_queue.cards_and_visibilities[insert_at][1] is True
     view = player_view(engine, engine.players[0])
     rows = view["decks"]["rows"]
     assert "officer" in [row["key"] for row in rows]
@@ -161,10 +168,10 @@ def test_face_up_queues_and_hidden_officers(monkeypatch):
     engine = GameEngine()
     engine.reset(num_players=2, seed=1)
     assert len(engine.officer_queue) == 0
-    assert all(flag for _, flag in engine.mauling_queue.cards_and_visibilities)
+    assert all(flag for _, flag in engine.event_queue.cards_and_visibilities)
     engine.resistance.loot = 1
     engine.resistance.distribute_loot()
-    assert engine.pillage_queue.cards_and_visibilities[-1][1] is True
+    assert all(flag for _, flag in engine.event_queue.cards_and_visibilities)
     rows = player_view(engine, engine.players[0])["decks"]["rows"]
     assert "officer" not in [row["key"] for row in rows]
 

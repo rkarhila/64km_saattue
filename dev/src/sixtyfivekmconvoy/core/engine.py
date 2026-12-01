@@ -27,6 +27,10 @@ from . import actions as action_mod
 from .cards import (
     ACTION_CATALOG,
     DAMAGE_CATALOG,
+    EVENT_CATALOG,
+    EVENT_KIND_MAULING,
+    EVENT_KIND_PILLAGE,
+    EVENT_KIND_RESISTANCE,
     HIT_DECKS,
     MAULING_CATALOG,
     OFFICER_CATALOG,
@@ -34,6 +38,9 @@ from .cards import (
     RESISTANCE_CATALOG,
     CardDeck,
     CardQueue,
+    event_id_for,
+    event_kind,
+    parse_event_id,
     select_resistance_deck,
 )
 from .config import CARDS_TO_DEAL, CARDS_TO_DEAL_FIRST_ROUND
@@ -56,6 +63,16 @@ from .setup_layouts import (
 )
 from .stats import EpisodeStats
 from .view import player_view
+
+
+def _mauling_source_id(event_id: int | None) -> int | None:
+    if event_id is None:
+        return None
+    try:
+        kind, source = parse_event_id(int(event_id))
+    except ValueError:
+        return int(event_id)
+    return source if kind == EVENT_KIND_MAULING else int(event_id)
 
 
 @dataclass
@@ -176,6 +193,8 @@ class GameEngine:
 
         # decks/queues filled in reset()
         self.action_deck: CardDeck
+        self.event_deck: CardDeck
+        self.event_queue: CardQueue
         self.resistance_deck: CardDeck
         self.pillage_deck: CardDeck
         self.mauling_deck: CardDeck
@@ -194,6 +213,8 @@ class GameEngine:
         self.officer_queue: CardQueue
         self.promotion_pool_size: int = 0
         self.promotion_pool_remaining: int = 0
+        self.setup_order_card_id: int | None = None
+        self._resistance_starter_id: int | None = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -488,32 +509,43 @@ class GameEngine:
                 rng=self.rng,
             )
 
-        # Mauling is drawn before anything else is shuffled. The order card
-        # stays out of the pile until placement finishes.
-        self.mauling_deck = CardDeck(
-            list(MAULING_CATALOG.keys()),
-            shuffled=False,
-            names_and_effects=MAULING_CATALOG,
-            rng=self.rng,
-        )
+        # Setup-order formation comes from one mauling card kept out of the pile.
         self._draw_setup_order_card()
-        starter_id, pool_ids = select_resistance_deck(
+        starter_source, pool_sources = select_resistance_deck(
             len(self.players), self.rng, shuffle=False
         )
-        self._resistance_starter_id = starter_id
-        # Catalog stays full for lookups; only the sampled ids are in the draw pile.
-        self.resistance_deck = CardDeck(
-            pool_ids,
+        self._resistance_starter_id = event_id_for(
+            EVENT_KIND_RESISTANCE, starter_source
+        )
+
+        event_ids: list[int] = [self._resistance_starter_id]
+        event_ids.extend(
+            event_id_for(EVENT_KIND_RESISTANCE, sid) for sid in pool_sources
+        )
+        order_source = _mauling_source_id(self.setup_order_card_id)
+        for mid in MAULING_CATALOG:
+            if mid == order_source:
+                continue
+            event_ids.append(event_id_for(EVENT_KIND_MAULING, mid))
+        event_ids.extend(
+            event_id_for(EVENT_KIND_PILLAGE, pid) for pid in PILLAGE_CATALOG
+        )
+
+        self.event_deck = CardDeck(
+            event_ids,
             shuffled=False,
-            names_and_effects=RESISTANCE_CATALOG,
+            names_and_effects=dict(EVENT_CATALOG),
             rng=self.rng,
         )
-        self.pillage_deck = CardDeck(
-            list(PILLAGE_CATALOG.keys()),
-            shuffled=False,
-            names_and_effects=PILLAGE_CATALOG,
-            rng=self.rng,
-        )
+        self.event_queue = CardQueue(self.event_deck)
+        # Legacy aliases — one combined deck/queue.
+        self.resistance_deck = self.event_deck
+        self.mauling_deck = self.event_deck
+        self.pillage_deck = self.event_deck
+        self.resistance_queue = self.event_queue
+        self.mauling_queue = self.event_queue
+        self.pillage_queue = self.event_queue
+
         self.hit_decks = {
             category: CardDeck(
                 list(cards.keys()),
@@ -552,20 +584,15 @@ class GameEngine:
             names_and_effects=sequential,
             rng=self.rng,
         )
-
-        self.resistance_queue = CardQueue(self.resistance_deck)
-        self.mauling_queue = CardQueue(self.mauling_deck)
-        self.pillage_queue = CardQueue(self.pillage_deck)
         self.officer_queue = CardQueue(self.officer_deck)
 
     def _draw_setup_order_card(self) -> None:
         """Pull one mauling card. Its formation is the convoy order."""
-        deck = self.mauling_deck
-        if not deck.deck:
-            raise RuntimeError("Mauling deck is empty before setup")
-        card_id = deck.deck.pop(self.rng.randrange(len(deck.deck)))
-        card = deck.names_and_effects[card_id]
-        self.setup_order_card_id = card_id
+        if not MAULING_CATALOG:
+            raise RuntimeError("Mauling catalog is empty before setup")
+        source_id = self.rng.choice(list(MAULING_CATALOG.keys()))
+        card = MAULING_CATALOG[source_id]
+        self.setup_order_card_id = event_id_for(EVENT_KIND_MAULING, source_id)
         self.setup_pattern = pattern_for_players(
             card.formations["5"], len(self.players)
         )
@@ -573,9 +600,7 @@ class GameEngine:
     def _shuffle_all_decks(self) -> None:
         decks = [
             self.action_deck,
-            self.resistance_deck,
-            self.pillage_deck,
-            self.mauling_deck,
+            self.event_deck,
             self.officer_deck,
             self.damage_deck,
             *self.hit_decks.values(),
@@ -724,33 +749,92 @@ class GameEngine:
             skip_marker=True,
         )
 
-    def _sync_resistance_front(self) -> list[str]:
-        """Make the queue front the active resistance.
+    def _event_kind_at(self, index: int) -> str | None:
+        if index < 0 or index >= len(self.event_queue):
+            return None
+        card_id = self.event_queue.cards_and_visibilities[index][0]
+        return event_kind(card_id)
 
-        A card with durability 0 is resolved at once, then the convoy moves
-        to the next resistance. A longer move stops when a card with
-        durability remains, or the deck has been walked once.
-        """
+    def current_resistance_index(self) -> int | None:
+        for i, (card_id, _vis) in enumerate(self.event_queue.cards_and_visibilities):
+            if event_kind(card_id) == EVENT_KIND_RESISTANCE:
+                return i
+        return None
+
+    def has_scouted_next(self) -> bool:
+        found = 0
+        for card_id, _vis in self.event_queue.cards_and_visibilities:
+            if event_kind(card_id) == EVENT_KIND_RESISTANCE:
+                found += 1
+                if found >= 2:
+                    return True
+        return False
+
+    def _sync_resistance_from_index(
+        self, index: int, *, already_known: bool
+    ) -> str | None:
+        desc = self.event_queue.describe(index)
+        self.resistance = Resistance(desc, self)
+        return self.resistance.activate_ambush(already_known=already_known)
+
+    def fill_event_queue_until_resistance(self) -> list[str]:
+        """Deal face-up from the event deck until a durable resistance appears."""
         lines: list[str] = []
         seen = 0
-        limit = max(4, len(self.resistance_deck.names_and_effects) + 2)
+        limit = max(8, len(EVENT_CATALOG) + 2)
         while seen < limit:
-            if not self.resistance_queue:
-                if self.resistance_deck.deck or self.resistance_deck.discard:
-                    self.resistance_queue.put_card(self.resistance_deck.get_card())
-                else:
-                    self.resistance = Resistance(None, self)
+            if self.current_resistance_index() is not None:
+                idx = self.current_resistance_index()
+                assert idx is not None
+                # Only sync if we do not already have an active resistance bound
+                # to this card; callers may have just appended.
+                ambush = self._sync_resistance_from_index(idx, already_known=False)
+                if self.resistance.durability > 0:
+                    if ambush:
+                        lines.append(ambush)
                     return lines
-            already_known = bool(self.resistance_queue.cards_and_visibilities[0][1])
-            if not already_known:
-                self.resistance_queue.reveal_card(0)
-            self.resistance = Resistance(self.resistance_queue.describe(0), self)
-            ambush = self.resistance.activate_ambush(already_known=already_known)
+                if ambush:
+                    lines.append(ambush)
+                loot = self.resistance.distribute_loot()
+                if loot:
+                    lines.append(
+                        tf(
+                            "log.resistance_loot",
+                            name=self.resistance.name,
+                            cards=", ".join(loot),
+                        )
+                    )
+                res_id, _ = self.event_queue.remove_card(idx)
+                self.event_deck.discard_card(res_id)
+                seen += 1
+                continue
+            if not self.event_deck.deck and not self.event_deck.discard:
+                self.resistance = Resistance(None, self)
+                return lines
+            card_id = self.event_deck.get_card()
+            self.event_queue.put_card(card_id, visible=True)
+            if event_kind(card_id) != EVENT_KIND_RESISTANCE:
+                continue
+            # Loop again to sync / handle zero-durability.
+            seen += 1
+        if self.resistance is not None and self.resistance.durability <= 0:
+            self.resistance.active = False
+            self.resistance.status = "passed"
+        return lines
+
+    def _sync_resistance_front(self) -> list[str]:
+        """Compat: ensure the first resistance in the event queue is active."""
+        idx = self.current_resistance_index()
+        if idx is None:
+            return self.fill_event_queue_until_resistance()
+        lines: list[str] = []
+        already_known = True
+        while idx is not None:
+            ambush = self._sync_resistance_from_index(idx, already_known=already_known)
             if self.resistance.durability > 0:
                 if ambush:
                     lines.append(ambush)
                 return lines
-            seen += 1
             if ambush:
                 lines.append(ambush)
             loot = self.resistance.distribute_loot()
@@ -762,36 +846,180 @@ class GameEngine:
                         cards=", ".join(loot),
                     )
                 )
-            res_id, _ = self.resistance_queue.remove_card(0)
-            self.resistance_deck.discard_card(res_id)
-        if self.resistance is not None and self.resistance.durability <= 0:
-            self.resistance.active = False
-            self.resistance.status = "passed"
-        return lines
+            res_id, _ = self.event_queue.remove_card(idx)
+            self.event_deck.discard_card(res_id)
+            idx = self.current_resistance_index()
+            already_known = True
+        return lines + self.fill_event_queue_until_resistance()
 
     def _open_table(self) -> None:
-        """Discard the order card, shuffle every deck, then deal the queues."""
+        """Shuffle decks and fill the event queue until a resistance card."""
         if self._table_open:
             return
-        self.mauling_deck.discard_card(self.setup_order_card_id)
+        if self.setup_order_card_id is not None:
+            self.event_deck.discard_card(self.setup_order_card_id)
         self._shuffle_all_decks()
+        for line in self.fill_event_queue_until_resistance():
+            if line:
+                self._broadcast(line)
+        self._table_open = True
+
+    def _mauling_resolve_mode(self) -> str:
         from . import config
 
-        queue_length = max(1, int(config.RESISTANCE_QUEUE_LENGTH))
-        self.resistance_queue.put_card(self._resistance_starter_id, visible=True)
-        for _ in range(queue_length - 1):
-            if self.resistance_deck.deck:
-                self.resistance_queue.put_card(self.resistance_deck.get_card())
+        mode = str(getattr(config, "MAULING_RESOLVE_MODE", "c") or "c").strip().lower()
+        return mode if mode in {"a", "b", "c"} else "c"
 
-        mauling_up = bool(config.MAULING_QUEUE_FACE_UP)
-        for _ in range(3):
-            self.mauling_queue.put_card(
-                self.mauling_deck.get_card(), visible=mauling_up
+    def maybe_resolve_front_mauling(self):
+        """Mode b: resolve a mauling as soon as it is the front card."""
+        if self._mauling_resolve_mode() != "b":
+            return
+        while (
+            self.event_queue
+            and self._event_kind_at(0) == EVENT_KIND_MAULING
+        ):
+            yield from self._resolve_one_front_mauling()
+
+    def _resolve_one_front_mauling(self):
+        from .actions import resolve_mauling
+
+        if not self.event_queue or self._event_kind_at(0) != EVENT_KIND_MAULING:
+            return
+        maul_id, _ = self.event_queue.remove_card(0)
+        mauling = self.event_deck.describe(maul_id)
+        msg = yield from resolve_mauling(self, mauling)
+        maul_line = tf("log.mauling", name=mauling.get("name", "?"), effect=msg)
+        self._broadcast(
+            maul_line,
+            event_type=3,
+            queue=0,
+            card_id=maul_id,
+            card_visible=True,
+        )
+        self.event_deck.discard_card(maul_id)
+        if getattr(self, "pause_after_actions", True):
+            card_view = dict(mauling) if isinstance(mauling, dict) else {"name": str(maul_id)}
+            card_view["id"] = maul_id
+            yield ChoiceRequest(
+                player_id=f"player_{getattr(self, 'human_seat', 0)}",
+                choicetype=ChoiceType.LOG_PAUSE,
+                options=[0],
+                num_choices=1,
+                description=maul_line,
+                payload={
+                    "reason": "mauling_pause",
+                    "card": card_view,
+                    "effect": msg,
+                    "deck_key": "event",
+                    "title": t("ui.mauling.pause_title"),
+                },
             )
-        if not mauling_up:
-            self.mauling_queue.reveal_card(0)
-        self.resistance = Resistance(self.resistance_queue.describe(0), self)
-        self._table_open = True
+
+    def resolve_maulings_for_mode(self):
+        """End-of-round mauling resolution according to MAULING_RESOLVE_MODE."""
+        mode = self._mauling_resolve_mode()
+        res_idx = self.current_resistance_index()
+        pending_end = res_idx if res_idx is not None else len(self.event_queue)
+
+        if mode == "a":
+            # Resolve every mauling ahead of the current resistance, front to back.
+            i = 0
+            while i < pending_end and i < len(self.event_queue):
+                if self._event_kind_at(i) != EVENT_KIND_MAULING:
+                    i += 1
+                    continue
+                # Bring it to front by removing at i (shifts), then resolve front.
+                if i != 0:
+                    card_id, vis = self.event_queue.remove_card(i)
+                    self.event_queue.return_card(card_id, visible=vis)
+                yield from self._resolve_one_front_mauling()
+                res_idx = self.current_resistance_index()
+                pending_end = res_idx if res_idx is not None else len(self.event_queue)
+                i = 0
+            return
+
+        # Modes b and c: drain while front is mauling (b may already have cleared some).
+        while (
+            self.event_queue
+            and self._event_kind_at(0) == EVENT_KIND_MAULING
+        ):
+            yield from self._resolve_one_front_mauling()
+
+    def _resolve_end_of_round_events(self):
+        """Mauling drain, resistance EOR damage / advance / scouted promote."""
+        yield from self.resolve_maulings_for_mode()
+        early = self._finished_result()
+        if early is not None:
+            return early
+
+        has_log = False
+        if self.resistance.active:
+            strike = self.resistance.eor_strike()
+            if strike:
+                self._broadcast(strike)
+                has_log = True
+            self._broadcast(t("log.convoy_stuck"))
+            has_log = True
+        else:
+            self.convoy.move_resting_and_damaged_units()
+            if self.convoy.units:
+                from .config import FIRST_UNIT_ADVANCE_CASH
+
+                if FIRST_UNIT_ADVANCE_CASH > 0:
+                    first_unit = self.convoy.units[0]
+                    first_unit.player.get_cash(
+                        FIRST_UNIT_ADVANCE_CASH, source="lead the advance"
+                    )
+                    self._broadcast(
+                        tf(
+                            "log.advance_cash",
+                            name=player_log_name(first_unit.player),
+                            cash=raha(FIRST_UNIT_ADVANCE_CASH),
+                        )
+                    )
+                    early = self._finished_result()
+                    if early is not None:
+                        return early
+
+            # Discard fallen resistance card if still in the queue.
+            idx = self.current_resistance_index()
+            if idx is not None:
+                # Only discard if it matches the fallen active card / first resistance.
+                res_id, _ = self.event_queue.remove_card(idx)
+                self.event_deck.discard_card(res_id)
+
+            # After removing the fallen card, a remaining resistance means it was scouted.
+            if self.current_resistance_index() is not None:
+                for line in self._sync_resistance_front():
+                    if line:
+                        self._broadcast(line)
+                if self.resistance.name:
+                    self._broadcast(
+                        tf("log.new_resistance", name=self.resistance.name)
+                    )
+                # Scouted next resistance: no EOR damage this turn.
+                has_log = True
+            else:
+                for line in self.fill_event_queue_until_resistance():
+                    if line:
+                        self._broadcast(line)
+                if self.resistance.name:
+                    self._broadcast(
+                        tf("log.new_resistance", name=self.resistance.name)
+                    )
+                strike = self.resistance.eor_strike()
+                if strike:
+                    self._broadcast(strike)
+                has_log = True
+
+        if getattr(self, "pause_after_actions", True) and has_log:
+            yield ChoiceRequest(
+                player_id=f"player_{getattr(self, 'human_seat', 0)}",
+                choicetype=ChoiceType.LOG_PAUSE,
+                options=[0],
+                num_choices=1,
+                description=t("log.press_continue"),
+            )
 
     def _fill_officer_queue(self) -> None:
         from . import config
@@ -1384,6 +1612,17 @@ class GameEngine:
                 for unit in units_with_action:
                     if unit.convoy is not self.convoy or unit not in self.convoy.units:
                         continue
+                    # Earlier actions this wave may have cleared/rested this unit.
+                    if (
+                        action_index >= len(unit.actioncard)
+                        or unit.actioncard[action_index] is None
+                    ):
+                        continue
+                    if (
+                        action_index < len(unit.actiontaken)
+                        and unit.actiontaken[action_index] is not None
+                    ):
+                        continue
                     self.acting_unit_index = unit.index()
                     unit_idx = unit.index()
                     actioncard = unit.actioncard[action_index]
@@ -1561,97 +1800,9 @@ class GameEngine:
 
             self.acting_unit_index = None
 
-            # Advance
+            # Advance / mauling / resistance EOR (combined event queue)
             self.rounds.next_stage()
-            has_advance_log = False
-            if not self.resistance.active:
-                self.convoy.move_resting_and_damaged_units()
-                if self.convoy.units:
-                    from .config import FIRST_UNIT_ADVANCE_CASH
-                    if FIRST_UNIT_ADVANCE_CASH > 0:
-                        first_unit = self.convoy.units[0]
-                        first_unit.player.get_cash(
-                            FIRST_UNIT_ADVANCE_CASH, source="lead the advance"
-                        )
-                        self._broadcast(
-                            tf(
-                                "log.advance_cash",
-                                name=player_log_name(first_unit.player),
-                                cash=raha(FIRST_UNIT_ADVANCE_CASH),
-                            )
-                        )
-                        early = self._finished_result()
-                        if early is not None:
-                            return early
-                if self.resistance_queue:
-                    res_id, _ = self.resistance_queue.remove_card(0)
-                    self.resistance_deck.discard_card(res_id)
-                if self.resistance_deck.deck or self.resistance_deck.discard:
-                    self.resistance_queue.put_card(self.resistance_deck.get_card())
-                for line in self._sync_resistance_front():
-                    if line:
-                        self._broadcast(line)
-                if self.resistance.name:
-                    self._broadcast(
-                        tf("log.new_resistance", name=self.resistance.name)
-                    )
-                has_advance_log = True
-            else:
-                self._broadcast(t("log.convoy_stuck"))
-                has_advance_log = True
-
-            if getattr(self, "pause_after_actions", True) and has_advance_log:
-                yield ChoiceRequest(
-                    player_id=f"player_{getattr(self, 'human_seat', 0)}",
-                    choicetype=ChoiceType.LOG_PAUSE,
-                    options=[0],
-                    num_choices=1,
-                    description=t("log.press_continue")
-                )
-
-            # Mauling (hit-table damage and/or forced discard)
-            self.rounds.next_stage()
-            from .actions import resolve_mauling
-
-            maul_id, _ = self.mauling_queue.remove_card(0)
-            mauling = self.mauling_deck.describe(maul_id)
-            msg = yield from resolve_mauling(self, mauling)
-            maul_line = tf("log.mauling", name=mauling["name"], effect=msg)
-            self._broadcast(
-                maul_line,
-                event_type=3,
-                queue=1,
-                card_id=maul_id,
-                card_visible=True,
-            )
-            early = self._finished_result()
-            if early is not None:
-                return early
-            self.mauling_deck.discard_card(maul_id)
-            from . import config
-
-            self.mauling_queue.put_card(
-                self.mauling_deck.get_card(),
-                visible=bool(config.MAULING_QUEUE_FACE_UP),
-            )
-
-            if getattr(self, "pause_after_actions", True):
-                card_view = dict(mauling) if isinstance(mauling, dict) else {"name": str(maul_id)}
-                card_view["id"] = maul_id
-                yield ChoiceRequest(
-                    player_id=f"player_{getattr(self, 'human_seat', 0)}",
-                    choicetype=ChoiceType.LOG_PAUSE,
-                    options=[0],
-                    num_choices=1,
-                    description=maul_line,
-                    payload={
-                        "reason": "mauling_pause",
-                        "card": card_view,
-                        "effect": msg,
-                        "deck_key": "mauling",
-                        "title": t("ui.mauling.pause_title"),
-                    },
-                )
+            yield from self._resolve_end_of_round_events()
 
             # Bookkeeping
             self.rounds.next_stage()

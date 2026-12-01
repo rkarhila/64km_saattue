@@ -1,6 +1,5 @@
 from sixtyfivekmconvoy.agents.random_agent import RandomAgent
 from sixtyfivekmconvoy.core import actions as action_mod
-from sixtyfivekmconvoy.core.cards import CardQueue
 from sixtyfivekmconvoy.core.engine import GameEngine
 from sixtyfivekmconvoy.core.models import Convoy, Player, UnitType
 
@@ -404,17 +403,28 @@ def test_stale_index_loop_double_tires_first_unit():
 
 
 def test_pillage_sober_chooses_front_or_revealed():
+    """Any pillage-kind card in the combined event queue is eligible."""
+    from sixtyfivekmconvoy.core.cards import (
+        EVENT_KIND_MAULING,
+        EVENT_KIND_PILLAGE,
+        EVENT_KIND_RESISTANCE,
+        event_id_for,
+        event_kind,
+    )
     from sixtyfivekmconvoy.core.constants import ChoiceType
 
     engine = GameEngine()
     engine.reset(num_players=2, seed=1)
-    engine.pillage_queue = CardQueue(engine.pillage_deck)
-    hidden = engine.pillage_deck.get_card()
-    revealed = engine.pillage_deck.get_card()
-    hidden_back = engine.pillage_deck.get_card()
-    engine.pillage_queue.put_card(hidden, visible=False)
-    engine.pillage_queue.put_card(revealed, visible=True)
-    engine.pillage_queue.put_card(hidden_back, visible=False)
+    p0 = event_id_for(EVENT_KIND_PILLAGE, 3)
+    maul = event_id_for(EVENT_KIND_MAULING, 27)
+    p1 = event_id_for(EVENT_KIND_PILLAGE, 4)
+    res = event_id_for(EVENT_KIND_RESISTANCE, 19)
+    engine.event_queue.cards_and_visibilities = [
+        [p0, True],
+        [maul, True],
+        [p1, True],
+        [res, True],
+    ]
 
     unit = engine._unit_pool[0]
     unit.convoy = engine.convoy
@@ -422,34 +432,43 @@ def test_pillage_sober_chooses_front_or_revealed():
     unit.under_influence = 0
     engine.convoy.units = [unit]
 
+    # modifier 3 → take up to 2 available pillage cards.
     gen = action_mod._resolve_pillage(engine, unit, modifier=3)
     req = next(gen)
     assert req.choicetype == ChoiceType.CHOOSE_PILLAGE_CARD
-    assert req.options == [hidden, revealed]
-    assert len(engine.pillage_queue) == 3
+    assert req.num_choices == 2
+    assert set(req.options) == {p0, p1}
 
     try:
-        gen.send([revealed])
+        gen.send([p1, p0])
         raise AssertionError("expected StopIteration")
     except StopIteration as stop:
         taken = stop.value
-    assert taken == [{**engine.pillage_deck.describe(revealed), "id": revealed}]
-    assert [cid for cid, _ in engine.pillage_queue.cards_and_visibilities] == [
-        hidden,
-        hidden_back,
-    ]
+    # Taken order is front-to-back among the picks, not the send order.
+    assert [card["id"] for card in taken] == [p0, p1]
+    assert [cid for cid, _ in engine.event_queue.cards_and_visibilities] == [maul, res]
+    assert all(event_kind(cid) != "pillage" for cid, _ in engine.event_queue.cards_and_visibilities)
 
 
 def test_pillage_drunk_takes_front_card():
+    """Influence no longer restricts picks; modifier 0 still takes one card."""
+    from sixtyfivekmconvoy.core.cards import (
+        EVENT_KIND_PILLAGE,
+        EVENT_KIND_RESISTANCE,
+        event_id_for,
+    )
     from sixtyfivekmconvoy.core.constants import ChoiceType
 
     engine = GameEngine()
     engine.reset(num_players=2, seed=1)
-    engine.pillage_queue = CardQueue(engine.pillage_deck)
-    front = engine.pillage_deck.get_card()
-    revealed = engine.pillage_deck.get_card()
-    engine.pillage_queue.put_card(front, visible=False)
-    engine.pillage_queue.put_card(revealed, visible=True)
+    front = event_id_for(EVENT_KIND_PILLAGE, 3)
+    back = event_id_for(EVENT_KIND_PILLAGE, 4)
+    res = event_id_for(EVENT_KIND_RESISTANCE, 19)
+    engine.event_queue.cards_and_visibilities = [
+        [front, True],
+        [back, True],
+        [res, True],
+    ]
 
     unit = engine._unit_pool[0]
     unit.convoy = engine.convoy
@@ -460,14 +479,15 @@ def test_pillage_drunk_takes_front_card():
     gen = action_mod._resolve_pillage(engine, unit, modifier=0)
     req = next(gen)
     assert req.choicetype == ChoiceType.CHOOSE_PILLAGE_CARD
-    assert req.options == [front]
+    assert req.num_choices == 1
+    assert set(req.options) == {front, back}
     try:
-        gen.send([front])
+        gen.send([back])
         raise AssertionError("expected StopIteration")
     except StopIteration as stop:
         taken = stop.value
-    assert taken == [{**engine.pillage_deck.describe(front), "id": front}]
-    assert engine.pillage_queue.cards_and_visibilities[0][0] == revealed
+    assert taken == [{**engine.event_deck.describe(back), "id": back}]
+    assert [cid for cid, _ in engine.event_queue.cards_and_visibilities] == [front, res]
 
 
 def test_seeded_random_episode_terminates():

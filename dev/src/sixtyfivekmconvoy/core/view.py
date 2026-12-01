@@ -49,12 +49,8 @@ def player_view(
     table_decks: list[dict[str, Any]] = []
     if getattr(engine, "uses_damage_deck", lambda: False)():
         table_decks.append(_deck_row("damage", engine.damage_deck, None))
-    table_decks.extend(
-        [
-            _deck_row("resistance", engine.resistance_deck, engine.resistance_queue),
-            _deck_row("pillage", engine.pillage_deck, engine.pillage_queue),
-            _deck_row("mauling", engine.mauling_deck, engine.mauling_queue),
-        ]
+    table_decks.append(
+        _deck_row("event", engine.event_deck, engine.event_queue)
     )
     if config.USE_OFFICER_QUEUE:
         table_decks.append(
@@ -72,17 +68,19 @@ def player_view(
     deck_state = {
         "decks": {
             "action": action_sizes,
-            "resistance": engine.resistance_deck.to_json(),
-            "pillage": engine.pillage_deck.to_json(),
-            "mauling": engine.mauling_deck.to_json(),
+            "event": engine.event_deck.to_json(),
+            "resistance": engine.event_deck.to_json(),
+            "pillage": engine.event_deck.to_json(),
+            "mauling": engine.event_deck.to_json(),
             "officer": engine.officer_deck.to_json(),
             "damage": engine.damage_deck.to_json(),
         },
         "queues": {
-            "resistance": engine.resistance_queue.to_arr(),
-            "pillage": engine.pillage_queue.to_arr(),
+            "event": engine.event_queue.to_arr(),
+            "resistance": engine.event_queue.to_arr(),
+            "pillage": [],
             "officer": engine.officer_queue.to_arr(),
-            "mauling": engine.mauling_queue.to_arr(),
+            "mauling": [],
         },
         "rows": table_decks,
     }

@@ -75,7 +75,9 @@ def test_mauling_resistance_attack():
     engine.reset(num_players=2, seed=123)
     _seat_custom_convoy(engine, [UnitType.INFANTRY])
     unit = engine.convoy.units[0]
-    
+    # Open-table reset leaves an active resistance; clear it for the no-op case.
+    engine.resistance.active = False
+
     # 1. No active resistance (engine.resistance.active is False)
     # The hit_category in the mauling card is set to 4, but because attack_type is 'R'
     # and resistance is not active, it should be overridden to 0 (no damage).

@@ -269,20 +269,20 @@ def test_frustration_reveal_and_damage_append_event_rows():
     assert frustrated[4] == 0 and frustrated[7] == -1 and frustrated[8] == 1
 
     from sixtyfivekmconvoy.core import actions as action_mod
+    from sixtyfivekmconvoy.core.cards import EVENT_KIND_RESISTANCE, event_id_for
 
     engine.pause_after_actions = False
-    engine.pillage_queue.cards_and_visibilities.clear()
-    engine.mauling_queue.cards_and_visibilities.clear()
-    engine.resistance_queue.cards_and_visibilities = [[1, False]]
-    gen = action_mod.resolve_scout(engine, unit, count=1)
-    try:
-        next(gen)
-    except StopIteration:
-        pass
+    res = event_id_for(EVENT_KIND_RESISTANCE, 19)
+    engine.event_queue.cards_and_visibilities = [[res, True]]
+    # Ensure the next draw is a resistance so scout finishes in one card.
+    nxt = event_id_for(EVENT_KIND_RESISTANCE, 0)
+    engine.event_deck.deck = [nxt] + [cid for cid in engine.event_deck.deck if cid != nxt]
+    lines = action_mod.resolve_scout(engine, unit, count=1)
+    assert isinstance(lines, list) and lines
     reveals = [row for row in engine.event_rows if row[0] == EVENT_REVEAL]
     assert reveals
-    assert reveals[-1][5] == 2  # resistance queue code
-    assert reveals[-1][6] == 1 and reveals[-1][8] == 1
+    assert reveals[-1][5] == 0  # combined event queue code
+    assert reveals[-1][6] == nxt and reveals[-1][8] == 1
 
 
 def test_mlp_reads_the_board_prefix_only():

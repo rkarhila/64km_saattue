@@ -65,14 +65,18 @@ CASH_IN_REMOVES_FROM_PLAY = False
 
 # Officer queue is dealt and shown. A version can turn the queue off.
 USE_OFFICER_QUEUE = True
-# Queue cards behind the front stay face down unless a version turns these on.
+# Legacy face-up flags (combined event queue is always face up).
 MAULING_QUEUE_FACE_UP = False
 PILLAGE_QUEUE_FACE_UP = False
-# Resistance queue at the start. The front card is face up and is the active resistance.
+# Legacy resistance queue length (combined deck fills until a resistance card).
 RESISTANCE_QUEUE_LENGTH = 3
-# 1: a scout draws the action's printed number of resistance cards and keeps one
-# face up in the queue. 0 leaves resistance on the ordinary scout rules.
+# Legacy scout mode (Scout now reveals the next event batch until resistance).
 SCOUT_RESISTANCE_DRAW = 0
+# How mauling cards leave the combined event queue:
+#   a — resolve every pending mauling at end of round, ignoring position
+#   b — resolve a mauling the moment it becomes the front card
+#   c — at end of round, resolve leading maulings until a pillage blocks (default)
+MAULING_RESOLVE_MODE = "c"
 
 # Backward-compatible aliases (older imports / tests).
 INCENTIVE_SERVICE_CASH = SERVICE_CASH

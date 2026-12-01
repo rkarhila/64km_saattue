@@ -255,11 +255,11 @@ def why_action_impossible(
         if unit.bypass_distance(modifier) == 0:
             reasons.append(f"cannot bypass/overtake by {modifier}")
     elif name == ActionName.PILLAGE:
-        if len(engine.pillage_queue) < 1:
-            reasons.append("pillage queue empty")
+        if len(_event_pillage_indices(engine)) < 1:
+            reasons.append("no pillage cards in the event queue")
     elif name == ActionName.PILLAGE_WITH_EXTRA_ATROCITY:
-        if len(engine.pillage_queue) < 2:
-            reasons.append("pillage queue needs ≥2 cards")
+        if len(_event_pillage_indices(engine)) < 2:
+            reasons.append("event queue needs ≥2 pillage cards")
     elif name == ActionName.REST:
         if not unit.can_rest():
             reasons.append("cannot rest")
@@ -290,10 +290,8 @@ def why_action_impossible(
         ActionName.SEARCH,
         ActionName.SEARCH_PILLAGE_COMBO,
     ):
-        # Legal whenever the unit is in the zone and the cost can be paid.
-        # Resolution flips face-down queue cards, then peeks the deck for
-        # any flips that did not fit in the queue.
-        pass
+        if engine.has_scouted_next():
+            reasons.append("next event batch already scouted")
     elif name == ActionName.PROMOTE:
         if unit.officers:
             reasons.append("unit already has an officer")
@@ -974,16 +972,16 @@ def resolve_action(
 
     elif name == ActionName.SCOUT:
         count = modifier if modifier and modifier > 0 else 2
-        scouted = yield from resolve_scout(engine, unit, count)
+        scouted = resolve_scout(engine, unit, count)
         if scouted:
             _absorb_scout_lines(scouted, effects, rewards)
         else:
             effects.append(tf("log.found_nothing", queues=hidden_queue_summary(engine)))
 
     elif name == ActionName.SIGINT:
-        # Like scout, but only the mauling queue/deck.
+        # Mapped onto the combined-event Scout batch reveal.
         count = modifier if modifier and modifier > 0 else 2
-        scouted = yield from resolve_scout(
+        scouted = resolve_scout(
             engine,
             unit,
             count,
@@ -996,9 +994,9 @@ def resolve_action(
             effects.append(tf("log.found_nothing", queues=hidden_queue_summary(engine)))
 
     elif name == ActionName.SEARCH:
-        # Face-down pillage → reveal; empty queue → draw N / keep 1 face-up.
+        # Search aliases Scout on the combined event deck.
         count = modifier if modifier and modifier > 0 else 2
-        scouted = yield from resolve_search(engine, unit, count)
+        scouted = resolve_search(engine, unit, count)
         if scouted:
             _absorb_scout_lines(scouted, effects, rewards)
         else:
@@ -1034,13 +1032,13 @@ def resolve_action(
 
     elif name == ActionName.SEARCH_PILLAGE_COMBO:
         count = modifier if modifier and modifier > 0 else 2
-        scouted = yield from resolve_search(engine, unit, count)
+        scouted = resolve_search(engine, unit, count)
         if scouted:
             _absorb_scout_lines(scouted, effects, rewards)
         else:
             effects.append(t("log.found_no_pillage"))
-        if len(engine.pillage_queue) >= 1:
-            loot_cards = yield from _resolve_pillage(engine, unit, 0)
+        if _event_pillage_indices(engine):
+            loot_cards = yield from _resolve_pillage(engine, unit, 1)
             for card in loot_cards:
                 applied = _apply_pillage_reward(
                     player, unit, card, disciplined=False
@@ -1339,51 +1337,42 @@ def format_pillage_effect(
     return f"*{name}*: " + ", ".join(bits)
 
 
+def _event_pillage_indices(engine: GameEngine) -> list[int]:
+    from .cards import EVENT_KIND_PILLAGE, event_kind
+
+    return [
+        i
+        for i, (card_id, _vis) in enumerate(engine.event_queue.cards_and_visibilities)
+        if event_kind(card_id) == EVENT_KIND_PILLAGE
+    ]
+
+
 def _pillage_offer(engine: GameEngine, index: int) -> dict:
     from .cards import queue_card_detail
 
-    card_id, visible = engine.pillage_queue.cards_and_visibilities[index]
-    if visible:
-        detail = engine.pillage_deck.describe(card_id)
-        return {
-            "id": card_id,
-            "index": index,
-            "name": detail.get("name", str(card_id)),
-            "detail": queue_card_detail(detail),
-            "reward": detail.get("reward"),
-            "visible": True,
-        }
+    card_id, visible = engine.event_queue.cards_and_visibilities[index]
+    detail = engine.event_deck.describe(card_id)
     return {
         "id": card_id,
         "index": index,
-        "name": (
-            t("log.pillage_face_down_front")
-            if index == 0
-            else tf("log.pillage_face_down", n=index + 1)
-        ),
-        "detail": t("log.pillage_face_down_detail"),
-        "visible": False,
+        "name": detail.get("name", str(card_id)),
+        "detail": queue_card_detail(detail),
+        "reward": detail.get("reward"),
+        "visible": True,
+        "kind": detail.get("kind"),
     }
 
 
 def _pillage_choice_indices(engine: GameEngine, unit: Unit) -> list[int]:
-    """Front card always. A sober unit may also take any other revealed card."""
-    queue = engine.pillage_queue.cards_and_visibilities
-    if not queue:
-        return []
-    if unit.under_influence > 0:
-        return [0]
-    indices = [0]
-    for i, (_, visible) in enumerate(queue):
-        if i != 0 and visible:
-            indices.append(i)
-    return indices
+    """Any pillage-kind card in the combined event queue."""
+    del unit  # influence no longer restricts pillage picks
+    return _event_pillage_indices(engine)
 
 
 def _take_pillage_at(engine: GameEngine, index: int) -> dict:
-    card_id, _visible = engine.pillage_queue.remove_card(index)
-    engine.pillage_deck.discard_card(card_id)
-    described = dict(engine.pillage_deck.describe(card_id))
+    card_id, _visible = engine.event_queue.remove_card(index)
+    engine.event_deck.discard_card(card_id)
+    described = dict(engine.event_deck.describe(card_id))
     described["id"] = card_id
     return described
 
@@ -1408,10 +1397,11 @@ def _resolve_pillage(
 ) -> Generator[ChoiceRequest, list[int], list[dict]]:
     from .engine import ChoiceRequest
 
-    del modifier  # the printed number no longer limits which cards can be taken
     indices = _pillage_choice_indices(engine, unit)
     if not indices:
         return []
+    need = max(1, int(modifier or 1))
+    need = min(need, len(indices))
 
     offered = [_pillage_offer(engine, i) for i in indices]
     options = [o["id"] for o in offered]
@@ -1422,23 +1412,37 @@ def _resolve_pillage(
         player_id=unit.player.agent_id(),
         choicetype=ChoiceType.CHOOSE_PILLAGE_CARD,
         options=options,
-        num_choices=1,
+        num_choices=need,
         description=desc,
         payload={
             "reason": "pillage",
             "unit_index": unit.index(),
             "pillage_cards": offered,
+            "count": need,
         },
     )
-    pick = chosen[0]
-    match = next((o for o in offered if o["id"] == pick), None)
-    if match is None:
-        raise ValueError(f"pillage card {pick} is not a legal choice")
-    queue = engine.pillage_queue.cards_and_visibilities
-    index = match["index"]
-    if index >= len(queue) or queue[index][0] != pick:
-        index = next(i for i, (cid, _) in enumerate(queue) if cid == pick)
-    return [_take_pillage_at(engine, index)]
+    picks = [int(x) for x in chosen[:need]]
+    if len(set(picks)) != len(picks):
+        raise ValueError(f"duplicate pillage picks {picks}")
+    taken: list[dict] = []
+    # Remove from the back so earlier indices stay valid.
+    matched = []
+    for pick in picks:
+        match = next((o for o in offered if o["id"] == pick), None)
+        if match is None:
+            raise ValueError(f"pillage card {pick} is not a legal choice")
+        matched.append(match)
+    for match in sorted(matched, key=lambda o: int(o["index"]), reverse=True):
+        queue = engine.event_queue.cards_and_visibilities
+        index = int(match["index"])
+        pick = match["id"]
+        if index >= len(queue) or queue[index][0] != pick:
+            index = next(i for i, (cid, _) in enumerate(queue) if cid == pick)
+        taken.append(_take_pillage_at(engine, index))
+    taken.reverse()
+    # Mode b: a mauling may now be first.
+    yield from engine.maybe_resolve_front_mauling()
+    return taken
 
 
 def _resolve_service(
@@ -1830,16 +1834,14 @@ def _resolve_scout_from_deck(
 
 def resolve_search(
     engine: GameEngine, unit: Unit, count: int
-) -> Generator[ChoiceRequest, list[int], list[str]]:
-    """Search is scout limited to the pillage queue and deck."""
-    return (
-        yield from resolve_scout(
-            engine,
-            unit,
-            count,
-            allowed_queue_codes={SCOUT_QUEUE_PILLAGE},
-            verb="search",
-        )
+) -> list[str]:
+    """Search aliases Scout on the combined event deck."""
+    return resolve_scout(
+        engine,
+        unit,
+        count,
+        allowed_queue_codes={SCOUT_QUEUE_PILLAGE},
+        verb="search",
     )
 
 
@@ -1850,275 +1852,80 @@ def resolve_scout(
     *,
     allowed_queue_codes: set[int] | frozenset[int] | None = None,
     verb: str = "scout",
-) -> Generator[ChoiceRequest, list[int], list[str]]:
+) -> list[str]:
+    """Reveal the next event batch (draw face-up until the next resistance).
+
+    Cards are appended after the current queue (behind the active resistance).
+    ``count`` / queue-code args are kept for call-site compatibility but the
+    combined event deck no longer flips face-down queue cards.
     """
-    Scout / sigint / search. Modifier ``count`` is N.
+    del count, allowed_queue_codes
+    from .cards import EVENT_KIND_RESISTANCE, event_kind
 
-    Turn M = min(N, face-down cards in the allowed queues). Every one of
-    those M cards is turned face up; the player does not turn fewer. When
-    more than N cards are face down, the player chooses which N. The turned
-    cards go back face up in an order the player chooses.
-
-    If M < N and every allowed queue is then face up, look at N-M cards from
-    an allowed deck and place one of them face up in that queue.
-    """
-    from .engine import ChoiceRequest
-
-    revealed: list[str] = []
     label = unit_log_label(unit)
-    paid_types: set[int] = set()
-    queue_mapping = _scout_queue_mapping(engine, allowed_queue_codes)
-    from . import config
-
-    resistance_draw = 0
-    configured_draw = int(getattr(config, "SCOUT_RESISTANCE_DRAW", 0) or 0)
-    resistance_allowed = (
-        allowed_queue_codes is None
-        or SCOUT_QUEUE_RESISTANCE in allowed_queue_codes
-    )
-    deck_codes = allowed_queue_codes
-    if configured_draw == 1 and resistance_allowed and verb == "scout" and count > 0:
-        # The action's modifier is how many resistance cards the player sees.
-        # They keep one of those face up in the queue.
-        resistance_draw = count
-        queue_mapping = [
-            row for row in queue_mapping if row[0] != SCOUT_QUEUE_RESISTANCE
-        ]
-        if allowed_queue_codes is None:
-            deck_codes = {
-                code
-                for code, _name, _queue in _scout_queue_mapping(engine, None)
-                if code != SCOUT_QUEUE_RESISTANCE
-            }
-        else:
-            deck_codes = {
-                code for code in allowed_queue_codes if code != SCOUT_QUEUE_RESISTANCE
-            }
-
-    face_down_cards = []
-    for code, qname, queue in queue_mapping:
-        for idx, (card_id, vis) in enumerate(queue.cards_and_visibilities):
-            if not vis:
-                face_down_cards.append((code, qname, idx, card_id))
-
-    # M flips, all of them. No subset smaller than the cards that fit.
-    flips = min(count, len(face_down_cards))
-    if flips <= 0:
-        pick = []
-    elif flips == len(face_down_cards):
-        pick = [code * 100 + idx for code, qname, idx, cid in face_down_cards]
-    else:
-        queue_hint = (
-            t("log.all_queues")
-            if allowed_queue_codes is None
-            else ", ".join(
-                queue_name(SCOUT_QUEUE_NAMES[c]) for c in sorted(allowed_queue_codes)
-            )
-        )
-        options = [code * 100 + idx for code, qname, idx, cid in face_down_cards]
-        desc = (
+    if engine.has_scouted_next():
+        return [
             tf(
-                "log.turn_cards",
+                "log.scout_batch_already",
                 label=label,
                 verb=scout_verb(verb),
-                flips=flips,
-                queues=queue_hint,
             )
+        ]
+
+    names: list[str] = []
+    guard = 0
+    limit = max(8, len(engine.event_deck.names_and_effects) + 2)
+    while guard < limit:
+        if not engine.event_deck.deck and not engine.event_deck.discard:
+            break
+        try:
+            card_id = engine.event_deck.get_card()
+        except RuntimeError:
+            break
+        engine.event_queue.put_card(card_id, visible=True)
+        name = engine.event_deck.get_name(card_id) or str(card_id)
+        names.append(name)
+        engine._note_event(
+            EVENT_REVEAL,
+            actor=unit.player.number,
+            target=unit.index() if unit.convoy is not None else -1,
+            card_id=int(card_id),
+            card_visible=True,
+            queue=0,
         )
-        queues_payload = []
-        for code, qname, idx, cid in face_down_cards:
-            queues_payload.append({
-                "option": code * 100 + idx,
-                "queue": qname,
-                "index": idx,
-            })
-        pick = yield ChoiceRequest(
-            player_id=unit.player.agent_id(),
-            choicetype=ChoiceType.CHOOSE_CARDS_TO_SCOUT,
-            options=options,
-            num_choices=flips,
-            description=desc,
-            payload={
-                "reason": f"{verb}_selection",
-                "verb": verb,
-                "cards": queues_payload,
-                "count": flips,
-                "allowed_queues": [
-                    SCOUT_QUEUE_NAMES[c]
-                    for c in (
-                        sorted(allowed_queue_codes)
-                        if allowed_queue_codes is not None
-                        else sorted(SCOUT_QUEUE_NAMES)
-                    )
-                ],
-            },
+        if event_kind(card_id) == EVENT_KIND_RESISTANCE:
+            break
+        guard += 1
+
+    if not names:
+        return [
+            tf(
+                "log.scout_batch_empty",
+                label=label,
+                verb=scout_verb(verb),
+            )
+        ]
+    return [
+        tf(
+            "log.scout_batch",
+            label=label,
+            verb=scout_verb(verb),
+            cards=", ".join(names),
         )
-        if not pick:
-            pick = options[:flips]
-
-    chosen_by_queue: dict[int, list[int]] = {}
-    for opt in pick:
-        code = opt // 100
-        idx = opt % 100
-        chosen_by_queue.setdefault(code, []).append(idx)
-
-    for code, indices in chosen_by_queue.items():
-        pay = _cash_for_revealed_cards(
-            engine, unit.player, code, len(indices), label, paid_types=paid_types
-        )
-        if pay:
-            revealed.append(pay)
-
-    revealed_faces: list[tuple[str, str]] = []
-    revealed_card_views: list[dict[str, Any]] = []
-    for code, indices in chosen_by_queue.items():
-        queue = _queue_by_scout_code(engine, code)
-        qname = SCOUT_QUEUE_NAMES[code]
-        indices = sorted(indices)
-
-        for idx in indices:
-            queue.reveal_card(idx)
-            card_id = queue.cards_and_visibilities[idx][0]
-            card_name = queue.deck.get_name(card_id) if queue.deck else str(card_id)
-            revealed.append(
-                tf("log.from_queue", name=card_name, queue=queue_name(qname))
-            )
-            # One formal row per card so the trained observation stays the same.
-            # The text log below is one line for the whole action.
-            engine._note_event(
-                EVENT_REVEAL,
-                actor=unit.player.number,
-                queue=code,
-                card_id=card_id,
-                amount=1,
-                card_visible=True,
-            )
-            revealed_faces.append((queue_name(qname), card_name))
-            offer = _drawn_card_offer(engine, code, card_id)
-            offer["queue"] = qname
-            revealed_card_views.append(offer)
-
-    if revealed_faces:
-        if len(revealed_faces) == 1:
-            qlabel, card_name = revealed_faces[0]
-            yield from _pause_after_reveal(
-                engine,
-                tf("log.reveal_pause", queue=qlabel, name=card_name),
-                card=revealed_card_views[0] if revealed_card_views else None,
-                cards=revealed_card_views,
-                deck_key=revealed_card_views[0].get("queue") if revealed_card_views else None,
-                title=t("ui.scout.revealed_title"),
-            )
-        else:
-            names = ", ".join(f"*{name}* ({qlabel})" for qlabel, name in revealed_faces)
-            yield from _pause_after_reveal(
-                engine,
-                tf("log.reveal_cards_pause", names=names),
-                cards=revealed_card_views,
-                title=t("ui.scout.revealed_title"),
-            )
-
-    for code, indices in chosen_by_queue.items():
-        queue = _queue_by_scout_code(engine, code)
-        qname = SCOUT_QUEUE_NAMES[code]
-        indices = sorted(indices)
-        if len(indices) > 1:
-            desc_reorder = (
-                tf(
-                    "log.reorder_prompt",
-                    label=label,
-                    verb=scout_verb(verb),
-                    queue=queue_name(qname),
-                )
-            )
-            reorder_payload_cards = []
-            for idx in indices:
-                card_id = queue.cards_and_visibilities[idx][0]
-                card_name = queue.deck.get_name(card_id) if queue.deck else str(card_id)
-                reorder_payload_cards.append({
-                    "option": idx,
-                    "name": card_name,
-                    "detail": queue.deck.describe(card_id) if queue.deck else None
-                })
-
-            reordered_pick = yield ChoiceRequest(
-                player_id=unit.player.agent_id(),
-                choicetype=ChoiceType.REORDER_SCOUTED_CARDS,
-                options=indices,
-                num_choices=len(indices),
-                description=desc_reorder,
-                payload={
-                    "reason": "scout_reorder",
-                    "verb": verb,
-                    "queue": qname,
-                    "cards": reorder_payload_cards
-                }
-            )
-
-            if not reordered_pick or set(reordered_pick) != set(indices):
-                reordered_pick = indices
-
-            original_entries = {
-                idx: list(queue.cards_and_visibilities[idx]) for idx in indices
-            }
-            for i, orig_idx in enumerate(reordered_pick):
-                target_idx = indices[i]
-                queue.cards_and_visibilities[target_idx] = original_entries[orig_idx]
-
-            names = []
-            for idx in indices:
-                card_id = queue.cards_and_visibilities[idx][0]
-                names.append(
-                    queue.deck.get_name(card_id) if queue.deck else str(card_id)
-                )
-            engine._broadcast(
-                one_line(
-                    tf(
-                        "log.reorder_cards",
-                        label=label,
-                        queue=queue_name(qname),
-                        names=", ".join(names),
-                    )
-                )
-            )
-
-    queues_face_up = all(
-        not queue.contains_hidden_cards() for _, _, queue in queue_mapping
-    )
-    if queue_mapping and flips < count and queues_face_up:
-        from_deck = yield from _resolve_scout_from_deck(
-            engine,
-            unit,
-            count - flips,
-            allowed_queue_codes=deck_codes,
-            verb=verb,
-            paid_types=paid_types,
-        )
-        revealed.extend(from_deck)
-
-    if resistance_draw:
-        from_deck = yield from _resolve_scout_from_deck(
-            engine,
-            unit,
-            resistance_draw,
-            allowed_queue_codes={SCOUT_QUEUE_RESISTANCE},
-            verb=verb,
-            paid_types=paid_types,
-        )
-        revealed.extend(from_deck)
-
-    return revealed
+    ]
 
 
 def _visible_mauling_target(engine: GameEngine) -> str | None:
-    """Target code of the front mauling card, when that card is face up."""
-    queue = engine.mauling_queue
+    """Target code of the front mauling card in the event queue, if any."""
+    from .cards import EVENT_KIND_MAULING, event_kind
+
+    queue = engine.event_queue
     if not queue.cards_and_visibilities:
         return None
     card_id, visible = queue.cards_and_visibilities[0]
-    if not visible:
+    if not visible or event_kind(card_id) != EVENT_KIND_MAULING:
         return None
-    described = engine.mauling_deck.describe(card_id)
+    described = engine.event_deck.describe(card_id)
     if not isinstance(described, dict):
         return None
     target = (described.get("effect") or {}).get("target") or ""

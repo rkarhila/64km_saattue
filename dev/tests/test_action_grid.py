@@ -28,9 +28,9 @@ def test_minimal_reverse_is_bypass_toward_the_tail(monkeypatch):
     assert infantry.action_name == "bypass"
     assert infantry.action_modifier == -1
     assert infantry.zone == "ABCE"
-    assert infantry.cost == "1/T+1/U"
+    assert infantry.cost == "1/T+1/U+1/A"
     assert infantry.tire == 1
-    assert infantry.name == "Ohita"
+    assert infantry.name == "Peruuta"
     for card_id, troop in ((6, "L"), (7, "L"), (9, "P")):
         face = next(item for item in deck[card_id].actions if item.troop_type == troop)
         assert face.action_name == "bypass"

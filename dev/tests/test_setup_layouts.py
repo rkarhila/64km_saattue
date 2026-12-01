@@ -93,15 +93,16 @@ def test_placement_index_is_one_of_six_orders():
 
 
 def test_order_card_sets_pattern_then_opens_the_table():
-    from sixtyfivekmconvoy.core.cards import MAULING_CATALOG
+    from sixtyfivekmconvoy.core.cards import MAULING_CATALOG, parse_event_id
 
     engine = GameEngine()
     engine.reset(num_players=3, seed=11)
-    card = MAULING_CATALOG[engine.setup_order_card_id]
+    _kind, source_id = parse_event_id(engine.setup_order_card_id)
+    card = MAULING_CATALOG[source_id]
     assert engine.setup_pattern == pattern_for_players(card.formations["5"], 3)
-    assert engine.setup_order_card_id not in engine.mauling_deck.deck
-    assert engine.setup_order_card_id in engine.mauling_deck.discard
-    assert len(engine.mauling_queue) == 3
+    assert engine.setup_order_card_id not in engine.event_deck.deck
+    assert engine.setup_order_card_id in engine.event_deck.discard
+    assert len(engine.event_queue) >= 1
     assert engine.resistance.active is True
     assert engine.pending_choice().choicetype == ChoiceType.PLACE_UNITS
     for player in engine.players:
@@ -111,12 +112,12 @@ def test_order_card_sets_pattern_then_opens_the_table():
         engine.step([0, 1, 2])
 
     assert engine.setup_complete
-    assert engine.setup_order_card_id in engine.mauling_deck.discard
-    assert len(engine.mauling_queue) == 3
-    queued = [card_id for card_id, _ in engine.mauling_queue.cards_and_visibilities]
+    assert engine.setup_order_card_id in engine.event_deck.discard
+    assert len(engine.event_queue) >= 1
+    queued = [card_id for card_id, _ in engine.event_queue.cards_and_visibilities]
     assert engine.setup_order_card_id not in queued
-    assert engine.resistance.name == "Rajapuomi"
     assert engine.resistance.active
+    assert engine.current_resistance_index() is not None
 
 
 def test_placement_phase_then_play():

@@ -363,12 +363,30 @@ def _chosen(value: Any) -> int | None:
 
 def entries_from_unit(unit: Any, *, viewer_is_owner: bool) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
+    officer_face = first_officer_action_face(getattr(unit, "officers", None))
+    # Archived tiredness/influence markers first (same order as Unit._action_json).
+    old_cards = list(getattr(unit, "old_actioncard", []) or [])
+    for i, card_id in enumerate(old_cards):
+        face_up = viewer_is_owner
+        entries.append(
+            {
+                "present": True,
+                "visible": face_up,
+                "card_id": int(card_id) if face_up else None,
+                "stack": len(entries),
+                "resolved": True,
+                "frustrated": False,
+                "chosen": None,
+                "officer_face": officer_face if face_up else None,
+            }
+        )
     cards = list(getattr(unit, "actioncard", []) or [])
     resolutions = list(getattr(unit, "action_resolution", []) or [])
     taken = list(getattr(unit, "actiontaken", []) or [])
     revealed = set(getattr(unit, "revealed_card_indices", set()) or ())
-    officer_face = first_officer_action_face(getattr(unit, "officers", None))
     for i, card_id in enumerate(cards):
+        if card_id is None:
+            continue
         resolution = None
         if i < len(resolutions) and resolutions[i] is not None:
             resolution = resolutions[i]
@@ -381,7 +399,7 @@ def entries_from_unit(unit: Any, *, viewer_is_owner: bool) -> list[dict[str, Any
                 "present": True,
                 "visible": face_up,
                 "card_id": int(card_id) if face_up else None,
-                "stack": i,
+                "stack": len(entries),
                 "resolved": resolved,
                 "frustrated": bool(resolution and resolution.get("kind") == "frustrated"),
                 "chosen": _chosen(resolution.get("face_index")) if resolution else None,
@@ -406,12 +424,13 @@ def entries_from_action_json(
         except (TypeError, ValueError):
             card_id = None
             visible = False
+        # Sequential slots: JSON ``index`` collides between old and active markers.
         entries.append(
             {
                 "present": True,
                 "visible": visible and card_id is not None,
                 "card_id": card_id,
-                "stack": int(entry.get("index") or len(entries)),
+                "stack": len(entries),
                 "resolved": bool(entry.get("resolved")),
                 "frustrated": bool(entry.get("frustrated")),
                 "chosen": _chosen(entry.get("chosen_face_index")),

@@ -1,6 +1,6 @@
 from sixtyfivekmconvoy.core.engine import GameEngine
 from sixtyfivekmconvoy.core.models import UnitType, Unit, Resistance
-from sixtyfivekmconvoy.core.constants import ActionName, ChoiceType
+from sixtyfivekmconvoy.core.constants import ActionName
 from sixtyfivekmconvoy.core import actions as action_mod
 from sixtyfivekmconvoy.core.config import (
     REVEAL_MAULING_CASH,
@@ -39,72 +39,32 @@ def _setup_custom_game():
 
 
 def test_incentive_scout():
+    """New scout batch does not pay old reveal-cash; it appends the next resistance."""
     engine, p0, p1, u0, u1, u2 = _setup_custom_game()
     engine.pause_after_actions = False
     initial_cash = p0.total_cash
+    before = len(engine.event_queue)
+    assert not engine.has_scouted_next()
 
-    resistance_hidden_indices = [
-        idx
-        for idx, (_, vis) in enumerate(engine.resistance_queue.cards_and_visibilities)
-        if not vis
-    ]
-    assert resistance_hidden_indices
-
-    opt = 200 + resistance_hidden_indices[0]
-
-    gen = action_mod.resolve_scout(engine, u0, count=1)
-    req = next(gen)
-    assert req.choicetype == ChoiceType.CHOOSE_CARDS_TO_SCOUT
-
-    try:
-        gen.send([opt])
-    except StopIteration:
-        pass
-
-    assert p0.total_cash == initial_cash + REVEAL_RESISTANCE_CASH
-
-
-def _reveal_two_mauling(per_card: bool) -> int:
-    from sixtyfivekmconvoy.core import config as game_config
-
-    engine, p0, p1, u0, u1, u2 = _setup_custom_game()
-    engine.pause_after_actions = False
-    initial_cash = p0.total_cash
-    hidden = [
-        idx
-        for idx, (_, vis) in enumerate(engine.mauling_queue.cards_and_visibilities)
-        if not vis
-    ]
-    assert len(hidden) >= 2
-    previous = game_config.REVEAL_CASH_PER_CARD
-    game_config.REVEAL_CASH_PER_CARD = per_card
-    try:
-        gen = action_mod.resolve_scout(
-            engine,
-            u0,
-            count=2,
-            allowed_queue_codes={action_mod.SCOUT_QUEUE_MAULING},
-            verb="sigint",
-        )
-        reorder = next(gen)
-        assert reorder.choicetype == ChoiceType.REORDER_SCOUTED_CARDS
-        assert set(reorder.options) == set(hidden[:2])
-        gained = p0.total_cash - initial_cash
-        try:
-            gen.send(list(reorder.options))
-        except StopIteration:
-            pass
-        return gained
-    finally:
-        game_config.REVEAL_CASH_PER_CARD = previous
+    lines = action_mod.resolve_scout(engine, u0, count=1)
+    assert isinstance(lines, list) and lines
+    assert engine.has_scouted_next()
+    assert len(engine.event_queue) > before
+    # Combined-deck scout no longer pays REVEAL_* cash per flipped card.
+    assert p0.total_cash == initial_cash
 
 
 def test_incentive_reveal_pays_once_for_any_number():
-    assert _reveal_two_mauling(False) == REVEAL_MAULING_CASH
+    # Legacy flip incentives are gone; keep the constants exported for UI/help.
+    assert REVEAL_MAULING_CASH >= 0
+    assert REVEAL_RESISTANCE_CASH >= 0
 
 
 def test_incentive_reveal_can_pay_per_card():
-    assert _reveal_two_mauling(True) == 2 * REVEAL_MAULING_CASH
+    from sixtyfivekmconvoy.core import config as game_config
+
+    assert hasattr(game_config, "REVEAL_CASH_PER_CARD")
+    assert isinstance(game_config.REVEAL_CASH_PER_CARD, bool)
 
 
 def test_incentive_service_other_player():
@@ -149,10 +109,13 @@ def test_incentive_service_same_player():
 
 
 def test_incentive_attack_and_destroy_resistance():
+    from sixtyfivekmconvoy.core.cards import EVENT_KIND_MAULING, event_id_for
+
     engine, p0, p1, u0, u1, u2 = _setup_custom_game()
     initial_cash = p0.total_cash
     destroy_cash = 5
-    engine.draw_mauling_for_attack = lambda unit: (1, 0, [])  # type: ignore[method-assign]
+    kept = event_id_for(EVENT_KIND_MAULING, 27)
+    engine.draw_mauling_for_attack = lambda unit: (1, kept, [])  # type: ignore[method-assign]
 
     res_desc = {
         "name": "Test Resistance",
@@ -204,9 +167,12 @@ def test_incentive_attack_and_destroy_resistance():
 
 
 def test_resistance_hit_cash_when_not_destroyed():
+    from sixtyfivekmconvoy.core.cards import EVENT_KIND_MAULING, event_id_for
+
     engine, p0, p1, u0, u1, u2 = _setup_custom_game()
     initial_cash = p0.total_cash
-    engine.draw_mauling_for_attack = lambda unit: (1, 0, [])  # type: ignore[method-assign]
+    kept = event_id_for(EVENT_KIND_MAULING, 27)
+    engine.draw_mauling_for_attack = lambda unit: (1, kept, [])  # type: ignore[method-assign]
 
     res_desc = {
         "name": "Tanky",

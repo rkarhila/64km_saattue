@@ -958,6 +958,7 @@
 
   // Client-side Finnish strings (mirror core/i18n.py keys).
   const I18N = {
+    "deck.event": "Tapahtumat",
     "deck.resistance": "Vastarinta",
     "deck.pillage": "Ryöstö",
     "unit.free_cargo": "Vapaata tavaratilaa: {n}",
@@ -1689,18 +1690,19 @@
   }
 
   function fillFancyQueueCard(el, card, deckKey) {
-    el.classList.add("fancy-queue-card", `fancy-${deckKey}`);
-    if (deckKey === "resistance" && (card.effect || card.ambush_attack_name != null)) {
+    const kind = card.kind || deckKey;
+    el.classList.add("fancy-queue-card", `fancy-${kind}`);
+    if (kind === "resistance" && (card.effect || card.ambush_attack_name != null)) {
       el.innerHTML = renderResistanceFancyHtml(card);
-    } else if (deckKey === "mauling" && card.effect) {
+    } else if (kind === "mauling" && card.effect) {
       el.innerHTML = renderMaulingFancyHtml(card);
-    } else if (deckKey === "damage" || (card.damage != null && card.cash != null && !card.effect)) {
+    } else if (kind === "damage" || (card.damage != null && card.cash != null && !card.effect)) {
       el.classList.add("fancy-damage");
       el.innerHTML = renderDamageFancyHtml(card);
-    } else if (deckKey === "pillage" && card.reward) {
+    } else if (kind === "pillage" && card.reward) {
       el.innerHTML = renderPillageFancyHtml(card);
     } else if (
-      deckKey === "officer" &&
+      kind === "officer" &&
       (card.officer_id != null ||
         card.passive_effect != null ||
         card.discard_effect != null ||
@@ -1709,7 +1711,7 @@
     ) {
       el.innerHTML = renderOfficerFancyHtml(card);
     } else {
-      el.classList.remove("fancy-queue-card", `fancy-${deckKey}`);
+      el.classList.remove("fancy-queue-card", `fancy-${kind}`);
       el.innerHTML =
         `<div class="queue-card-name">${escapeHtml(card.name || `#${card.id}`)}</div>` +
         (card.detail
@@ -4161,49 +4163,42 @@
       track.className = "queue-track";
       const queue = row.queue || [];
 
-      let queueCode = null;
-      if (row.key === "pillage") queueCode = 0;
-      else if (row.key === "mauling") queueCode = 1;
-      else if (row.key === "resistance") queueCode = 2;
-
       if (!queue.length) {
         const empty = document.createElement("div");
         empty.className = "queue-empty";
         empty.textContent = "—";
         track.appendChild(empty);
       } else {
-        // Reordering specific variables
-        const reorderIndices = (isScoutingReorder && row.key === snap.pending.payload.queue)
-          ? [...snap.pending.options].sort((a,b) => a-b)
-          : [];
-
+        const firstResistanceIdx = queue.findIndex(
+          (c) => c && c.visible && c.kind === "resistance"
+        );
         for (let i = queue.length - 1; i >= 0; i--) {
           const isFront = i === 0;
-
-          let cardIdx = i;
-          if (isScoutingReorder && row.key === snap.pending.payload.queue && reorderIndices.includes(i)) {
-            const pos = reorderIndices.indexOf(i);
-            cardIdx = payPicks[pos];
-          }
-
-          const card = queue[cardIdx];
+          const card = queue[i];
           const cardEl = document.createElement("div");
+          const kind = (card && card.kind) || row.key;
+          const cardIdx = i;
 
           if (card && card.visible) {
             const revealKey = `${row.key}:${i}`;
             const justRevealed = pendingReveals.has(revealKey);
+            const scoutedBatch =
+              firstResistanceIdx >= 0 && i > firstResistanceIdx;
             cardEl.className =
               "queue-card face-up" +
               (isFront ? " is-front" : "") +
+              (kind === "resistance" ? " is-resistance" : "") +
+              (scoutedBatch ? " is-scouted-batch" : "") +
               (justRevealed ? " revealing" : "");
             if (justRevealed) pendingReveals.delete(revealKey);
             if (
+              row.key === "event" ||
               row.key === "resistance" ||
               row.key === "mauling" ||
               row.key === "pillage" ||
               row.key === "officer"
             ) {
-              fillFancyQueueCard(cardEl, card, row.key);
+              fillFancyQueueCard(cardEl, card, kind);
             } else {
               cardEl.innerHTML =
                 `<div class="queue-card-name">${escapeHtml(card.name || `#${card.id}`)}</div>` +
@@ -4219,7 +4214,7 @@
 
           if (
             isPillagePick(snap) &&
-            row.key === "pillage" &&
+            (row.key === "event" || row.key === "pillage") &&
             (snap.pending.payload || {}).reason === "pillage"
           ) {
             const offered = (snap.pending.payload || {}).pillage_cards || [];
@@ -4228,7 +4223,18 @@
               cardEl.classList.add("scout-selectable");
               cardEl.setAttribute("role", "button");
               cardEl.tabIndex = 0;
-              cardEl.addEventListener("click", () => sendChoice([match.id]));
+              cardEl.addEventListener("click", () => {
+                const need = Number((snap.pending || {}).num_choice || 1) || 1;
+                if (need <= 1) {
+                  sendChoice([match.id]);
+                  return;
+                }
+                const at = payPicks.indexOf(match.id);
+                if (at >= 0) payPicks.splice(at, 1);
+                else if (payPicks.length < need) payPicks.push(match.id);
+                render(lastSnap);
+              });
+              if (payPicks.includes(match.id)) cardEl.classList.add("scout-selected");
             }
           }
 
@@ -4252,41 +4258,22 @@
             }
           }
 
-          // --- 1. SELECTION FLOW (Yellow border direct click) ---
-          if (isScoutingSelection && queueCode !== null && card && !card.visible) {
-            const option = queueCode * 100 + i;
-            if ((snap.pending.options || []).includes(option)) {
-              cardEl.classList.add("scout-selectable");
-
-              const isSelected = payPicks.includes(option);
-              if (isSelected) {
-                cardEl.classList.add("scout-selected");
-              }
-
-              cardEl.addEventListener("click", () => {
-                const need = snap.pending.payload.count;
-                if (isSelected) {
-                  payPicks = payPicks.filter((x) => x !== option);
-                } else if (payPicks.length < need) {
-                  payPicks = [...payPicks, option];
-                }
-                render(lastSnap);
-              });
-            }
+          // Legacy scout selection/reorder UI retired with the combined event queue.
+          if (false && isScoutingSelection && card && !card.visible) {
+            const option = i;
+            cardEl.addEventListener("click", () => {
+              payPicks = [...payPicks, option];
+              render(lastSnap);
+            });
           }
 
-          // --- 2. REORDER FLOW (Drag-and-drop to switch places) ---
-          if (isScoutingReorder && row.key === snap.pending.payload.queue && reorderIndices.includes(i)) {
+          if (false && isScoutingReorder) {
             cardEl.classList.add("scout-reorderable");
             cardEl.draggable = true;
-
-            // Drag Start
             cardEl.addEventListener("dragstart", (ev) => {
               ev.dataTransfer.setData("text/scout-reorder-value", cardIdx);
               cardEl.classList.add("dragging");
             });
-
-            // Drag End
             cardEl.addEventListener("dragend", () => {
               cardEl.classList.remove("dragging");
             });

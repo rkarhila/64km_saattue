@@ -65,7 +65,8 @@ def test_mauling_faces_keep_target_and_attack_and_drop_other_decks():
     sabotage = _face("mauling", 12)
     assert sabotage[F_WHICH] == pytest.approx(1.0)
     assert sabotage[F_TYPE_P] == 1.0
-    assert sabotage[F_HIT] == pytest.approx(0.3)
+    # Catalog prints big_damage=2 for this card.
+    assert sabotage[F_HIT] == pytest.approx(0.2)
     assert sabotage[F_DISCARD] == pytest.approx(0.5)
     assert sabotage[F_FAIL_HIT] == pytest.approx(0.3)
     assert sabotage[F_ATK_S] == 1.0
@@ -121,7 +122,8 @@ def test_pillage_face_is_only_the_reward():
     assert looted[6:35].sum() == 0.0
 
     drunk = _face("pillage", 9)
-    assert drunk[F_CASH] == pytest.approx(1 / 5)
+    # Catalog cash is 2 for this card.
+    assert drunk[F_CASH] == pytest.approx(2 / 5)
     assert drunk[F_INTOXICATE] == 1.0
     assert drunk[F_DRUNK_ATROCITIES] == 1.0
     assert drunk[F_LOOT] == 0.0
@@ -145,25 +147,29 @@ def test_hidden_slot_keeps_type_and_position_only():
 
 
 def test_observation_card_block_matches_on_both_paths():
+    from sixtyfivekmconvoy.core.cards import (
+        EVENT_KIND_MAULING,
+        EVENT_KIND_PILLAGE,
+        EVENT_KIND_RESISTANCE,
+        event_id_for,
+    )
     from sixtyfivekmconvoy.core.engine import GameEngine
     from sixtyfivekmconvoy.env.spaces import card_block_slice, fill_observation, flatten_observation
 
     engine = GameEngine()
     engine.reset(num_players=2, seed=1)
-    engine.resistance_queue.cards_and_visibilities.clear()
-    engine.pillage_queue.cards_and_visibilities.clear()
-    engine.mauling_queue.cards_and_visibilities.clear()
-    engine.resistance_queue.put_card(1, visible=True)
-    engine.pillage_queue.put_card(15, visible=True)
-    engine.mauling_queue.put_card(27, visible=True)
-    engine.mauling_queue.put_card(12, visible=False)
-    expected = encode_card_block(
-        {
-            "resistance": [(1, True)],
-            "pillage": [(15, True)],
-            "mauling": [(27, True), (None, False)],
-        }
-    )
+    engine.event_queue.cards_and_visibilities.clear()
+    # Face-up only: player_view masks face-down ids as "?", so the slow
+    # path cannot recover per-card kinds for hidden slots.
+    entries = [
+        (event_id_for(EVENT_KIND_RESISTANCE, 1), True),
+        (event_id_for(EVENT_KIND_PILLAGE, 15), True),
+        (event_id_for(EVENT_KIND_MAULING, 27), True),
+        (event_id_for(EVENT_KIND_MAULING, 12), True),
+    ]
+    for cid, vis in entries:
+        engine.event_queue.put_card(cid, visible=vis)
+    expected = encode_card_block({"event": list(entries)})
     fast = fill_observation(engine, 0, 2)
     slow = flatten_observation(engine.observe("player_0"), 0, 2)
     start, end = card_block_slice(fast.shape[0])

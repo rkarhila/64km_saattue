@@ -15,6 +15,7 @@ from sixtyfivekmconvoy.core.cards import (
     MAULING_CATALOG,
     PILLAGE_CATALOG,
     RESISTANCE_CATALOG,
+    parse_event_id,
 )
 
 QUEUE_SLOTS = 8
@@ -244,9 +245,43 @@ def encode_queue(
     return out
 
 
+def encode_event_queue(
+    entries: list[tuple[int | None, bool]],
+) -> np.ndarray:
+    """Combined event queue into QUEUE_SLOTS using each card's real kind."""
+    out = np.zeros((QUEUE_SLOTS, CARD_FEAT_DIM), dtype=np.float32)
+    for slot, (card_id, visible) in enumerate(entries[:QUEUE_SLOTS]):
+        if card_id is None and visible:
+            continue
+        if card_id is None:
+            out[slot, F_PRESENT] = 1.0
+            out[slot, F_HIDDEN] = 1.0
+            out[slot, F_SLOT] = slot / 5.0
+            continue
+        try:
+            kind, source_id = parse_event_id(int(card_id))
+        except ValueError:
+            # Legacy test doubles may still inject raw catalog ids.
+            kind, source_id = "resistance", int(card_id)
+        if not visible:
+            out[slot] = encode_slot(kind, None, visible=False, slot=slot)
+        else:
+            out[slot] = encode_slot(kind, source_id, visible=True, slot=slot)
+    return out
+
+
 def encode_card_block(
     queues: dict[str, list[tuple[int | None, bool]]],
 ) -> np.ndarray:
-    """Resistance, then pillage, then mauling. Shape ``(24, 41)``."""
+    """Pad the combined event queue into the legacy 24-slot block.
+
+    Prefer ``queues['event']`` when present: those cards fill the first
+    eight slots with per-card kinds, and the pillage/mauling pads stay zero.
+    Otherwise fall back to the old resistance/pillage/mauling triple.
+    """
+    if "event" in queues:
+        event_part = encode_event_queue(list(queues.get("event") or []))
+        empty = np.zeros((QUEUE_SLOTS, CARD_FEAT_DIM), dtype=np.float32)
+        return np.concatenate([event_part, empty, empty], axis=0)
     parts = [encode_queue(kind, list(queues.get(kind) or [])) for kind in CONTENT_QUEUES]
     return np.concatenate(parts, axis=0)
